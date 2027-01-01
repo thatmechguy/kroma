@@ -15,6 +15,8 @@ const SERVICE_NAME: &str = "kroma-watcher.service";
 
 const DESKTOP_ENTRY: &str = include_str!("../assets/kroma.desktop");
 const APP_ICON_SVG: &str = include_str!("../assets/kroma.svg");
+const APP_ICON_128_PNG: &[u8] = include_bytes!("../assets/kroma-128.png");
+const APP_ICON_256_PNG: &[u8] = include_bytes!("../assets/kroma-256.png");
 
 #[derive(Debug, Clone)]
 pub struct ApplySummary {
@@ -1301,36 +1303,40 @@ pub fn install_desktop_integration() -> Result<PathBuf> {
     fs::write(&svg_id_path, APP_ICON_SVG)?;
     fs::write(scalable_dir.join("kroma.svg"), APP_ICON_SVG)?;
 
-    for size in [128u32, 256u32] {
+    for (size, png_bytes) in [(128u32, APP_ICON_128_PNG), (256u32, APP_ICON_256_PNG)] {
         let png_dir = hicolor_dir.join(format!("{size}x{size}/apps"));
         if fs::create_dir_all(&png_dir).is_ok() {
             let out_png = png_dir.join(format!("{APP_ID}.png"));
-            let _ = Command::new("rsvg-convert")
-                .args([
-                    "-w",
-                    &size.to_string(),
-                    "-h",
-                    &size.to_string(),
-                    &svg_id_path.to_string_lossy(),
-                    "-o",
-                    &out_png.to_string_lossy(),
-                ])
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status();
+            let _ = fs::write(&out_png, png_bytes);
         }
     }
 
-    let _ = Command::new("gtk4-update-icon-cache")
-        .args(["-f", "-t", &hicolor_dir.to_string_lossy()])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status();
-    let _ = Command::new("update-desktop-database")
-        .arg(&apps_dir)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status();
+    for cache_bin in ["gtk4-update-icon-cache", "gtk-update-icon-cache"] {
+        if desktop::has_bin(cache_bin) {
+            let _ = Command::new(cache_bin)
+                .args(["-f", "-t", &hicolor_dir.to_string_lossy()])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+            break;
+        }
+    }
+    if desktop::has_bin("update-desktop-database") {
+        let _ = Command::new("update-desktop-database")
+            .arg(&apps_dir)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+    for sycoca in ["kbuildsycoca6", "kbuildsycoca5"] {
+        if desktop::has_bin(sycoca) {
+            let _ = Command::new(sycoca)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+            break;
+        }
+    }
 
     Ok(desktop_path)
 }

@@ -59,7 +59,7 @@ tar -xzf /tmp/kroma.tar.gz -C /tmp
 rm -rf /tmp/kroma.tar.gz /tmp/kroma-*
 ```
 
-Pass `--enable-watcher` to `/tmp/kroma-*/install-release.sh` to also enable the automatic wallpaper watcher daemon.
+Pass `--enable-watcher` to `/tmp/kroma-*/install-release.sh` to also enable the automatic wallpaper watcher daemon. Both `install-release.sh` and `install.sh` automatically create the application launcher (`~/.local/share/applications/dev.kroma.ThemeSwitcher.desktop`) and install scalable SVG + PNG icons.
 
 ### Option B: Build from Source
 
