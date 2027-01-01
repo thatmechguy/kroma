@@ -12,6 +12,9 @@ use crate::templates::{
     apply_single_template, count_enabled, detect_installed_template_ids, undo_template,
     RenderContext, TemplateRegistry, TemplateSource,
 };
+use crate::updater::{
+    self, UpdateInfo, UpdateResult, CURRENT_VERSION,
+};
 use crate::wallhaven::{
     self, cached_full_path, cached_thumbnail_path, download_preview, download_thumbnail,
     download_wallpaper, WallhavenQuery, WallhavenSearchResult, WallhavenWallpaper,
@@ -207,6 +210,8 @@ enum UiEvent {
         id: String,
         result: Result<PathBuf, String>,
     },
+    UpdateChecked(Result<UpdateInfo, String>),
+    UpdateCompleted(Result<UpdateResult, String>),
 }
 
 thread_local! {
@@ -233,6 +238,14 @@ struct WallhavenPreviewSession {
     swatches_box: gtk::Box,
     prev_btn: gtk::Button,
     next_btn: gtk::Button,
+}
+
+struct UpdateDialogSession {
+    status_label: gtk::Label,
+    spinner: gtk::Spinner,
+    action_btn: gtk::Button,
+    restart_btn: gtk::Button,
+    updated_path: Rc<RefCell<Option<PathBuf>>>,
 }
 
 struct AppState {
@@ -267,6 +280,8 @@ struct AppState {
     wh_fetching: bool,
     wh_preview: Option<WallhavenPreviewSession>,
     wh_preview_token: u64,
+    update_dialog: Option<UpdateDialogSession>,
+    update_checking: bool,
 
     live_theme_provider: gtk::CssProvider,
     hero_swatch_provider: gtk::CssProvider,
@@ -412,6 +427,8 @@ pub fn build_main_window(app: &adw::Application) {
         wh_fetching: false,
         wh_preview: None,
         wh_preview_token: 0,
+        update_dialog: None,
+        update_checking: false,
         live_theme_provider,
         hero_swatch_provider,
         dynamic_card_provider,
@@ -474,6 +491,9 @@ pub fn build_main_window(app: &adw::Application) {
     let sync_api_btn = gtk::Button::builder()
         .label("Sync Community Themes (API)")
         .build();
+    let check_update_menu_btn = gtk::Button::builder()
+        .label(format!("Check for Updates (v{CURRENT_VERSION})"))
+        .build();
     let install_desktop_btn = gtk::Button::builder()
         .label("Install App Launcher (.desktop)")
         .build();
@@ -483,6 +503,7 @@ pub fn build_main_window(app: &adw::Application) {
         .build();
 
     menu_box.append(&sync_api_btn);
+    menu_box.append(&check_update_menu_btn);
     menu_box.append(&install_desktop_btn);
     menu_box.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     menu_box.append(&reset_btn);
@@ -494,6 +515,12 @@ pub fn build_main_window(app: &adw::Application) {
         .tooltip_text("Actions")
         .build();
     header.pack_end(&menu_btn);
+
+    let update_header_btn = gtk::Button::builder()
+        .icon_name("software-update-available-symbolic")
+        .tooltip_text(format!("Check for Kroma updates (current: v{CURRENT_VERSION})"))
+        .build();
+    header.pack_end(&update_header_btn);
 
     toolbar_view.add_top_bar(&header);
 
@@ -1763,6 +1790,28 @@ pub fn build_main_window(app: &adw::Application) {
         });
     }
 
+    // Check for Updates (header bar button + menu item)
+    for btn in [&update_header_btn, &check_update_menu_btn] {
+        let state_c = Rc::clone(&state);
+        let ui_c = Rc::clone(&ui);
+        let pop = menu_popover.clone();
+        btn.connect_clicked(move |_| {
+            pop.popdown();
+            {
+                let mut st = state_c.borrow_mut();
+                if st.update_checking {
+                    return;
+                }
+                st.update_checking = true;
+            }
+            show_toast(&ui_c, "Checking GitHub Releases for updates…");
+            std::thread::spawn(move || {
+                let res = updater::check_for_update().map_err(|e| e.to_string());
+                post_ui_event(UiEvent::UpdateChecked(res));
+            });
+        });
+    }
+
     // Install .desktop entry
     {
         let ui_c = Rc::clone(&ui);
@@ -2051,6 +2100,46 @@ fn handle_ui_event(
             Ok(path) => show_toast(ui, &format!("Saved wallhaven-{id} to {}", path.display())),
             Err(e) => show_toast(ui, &format!("Download failed: {e}")),
         },
+        UiEvent::UpdateChecked(res) => {
+            state.borrow_mut().update_checking = false;
+            match res {
+                Ok(info) => open_update_dialog(state, ui, info),
+                Err(e) => show_toast(ui, &format!("Update check failed: {e}")),
+            }
+        }
+        UiEvent::UpdateCompleted(res) => {
+            let st = state.borrow();
+            match res {
+                Ok(done) => {
+                    if let Some(dlg) = st.update_dialog.as_ref() {
+                        dlg.spinner.stop();
+                        dlg.spinner.set_visible(false);
+                        dlg.action_btn.set_visible(false);
+                        dlg.status_label.set_label(&format!(
+                            "Updated to {} ({})! Restart Kroma to run the new version.",
+                            done.installed_version,
+                            done.target_path.display()
+                        ));
+                        *dlg.updated_path.borrow_mut() = Some(done.target_path.clone());
+                        dlg.restart_btn.set_visible(true);
+                    }
+                    show_toast(
+                        ui,
+                        &format!("Updated Kroma to {}!", done.installed_version),
+                    );
+                }
+                Err(e) => {
+                    if let Some(dlg) = st.update_dialog.as_ref() {
+                        dlg.spinner.stop();
+                        dlg.spinner.set_visible(false);
+                        dlg.action_btn.set_sensitive(true);
+                        dlg.status_label
+                            .set_label(&format!("Update failed: {e}"));
+                    }
+                    show_toast(ui, &format!("Update failed: {e}"));
+                }
+            }
+        }
     }
 }
 
@@ -3475,6 +3564,208 @@ fn rebuild_template_list(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>) {
         row_box.append(&switch);
         ui.tpl_list_box.append(&row_box);
     }
+}
+
+fn open_update_dialog(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>, info: UpdateInfo) {
+    let dialog = adw::Dialog::builder()
+        .title("Kroma Updates")
+        .content_width(480)
+        .content_height(340)
+        .follows_content_size(true)
+        .build();
+
+    let tv = adw::ToolbarView::new();
+    let header = adw::HeaderBar::new();
+    let pkg_kind = if info.is_appimage {
+        "AppImage"
+    } else {
+        "Linux x86_64 binary"
+    };
+    header.set_title_widget(Some(&adw::WindowTitle::new("Kroma Updates", pkg_kind)));
+    tv.add_top_bar(&header);
+
+    let body = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(12)
+        .margin_top(18)
+        .margin_bottom(18)
+        .margin_start(20)
+        .margin_end(20)
+        .build();
+
+    let heading_text = if info.has_update {
+        format!("Update Available: {}", info.tag_name)
+    } else {
+        format!("Kroma v{} is Up to Date", info.current_version)
+    };
+    body.append(
+        &gtk::Label::builder()
+            .label(&heading_text)
+            .xalign(0.0)
+            .css_classes(["title-2"])
+            .build(),
+    );
+
+    let asset_summary = match &info.asset_name {
+        Some(name) if info.asset_size > 0 => {
+            format!("{name} ({})", format_file_size(info.asset_size))
+        }
+        Some(name) => name.clone(),
+        None => format!("No matching {pkg_kind} asset found in {}", info.tag_name),
+    };
+    body.append(
+        &gtk::Label::builder()
+            .label(format!(
+                "Installed: v{}  ·  Latest: {}\nPackage: {}",
+                info.current_version, info.tag_name, asset_summary
+            ))
+            .xalign(0.0)
+            .wrap(true)
+            .css_classes(["caption", "dim-label"])
+            .build(),
+    );
+
+    if !info.release_notes.is_empty() {
+        let notes_scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .min_content_height(90)
+            .max_content_height(160)
+            .build();
+        let notes_label = gtk::Label::builder()
+            .label(&info.release_notes)
+            .xalign(0.0)
+            .yalign(0.0)
+            .wrap(true)
+            .selectable(true)
+            .css_classes(["caption"])
+            .build();
+        notes_scroll.set_child(Some(&notes_label));
+        body.append(&notes_scroll);
+    }
+
+    let status_row = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(8)
+        .margin_top(4)
+        .build();
+    let spinner = gtk::Spinner::builder().visible(false).build();
+    let status_label = gtk::Label::builder()
+        .label(if info.has_update {
+            format!(
+                "Ready to download and update directly ({pkg_kind})."
+            )
+        } else {
+            "You are already running the latest release.".to_string()
+        })
+        .xalign(0.0)
+        .wrap(true)
+        .hexpand(true)
+        .css_classes(["caption"])
+        .build();
+    status_row.append(&spinner);
+    status_row.append(&status_label);
+    body.append(&status_row);
+
+    let btn_row = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(10)
+        .halign(gtk::Align::End)
+        .margin_top(8)
+        .build();
+
+    let close_btn = gtk::Button::builder()
+        .label("Close")
+        .css_classes(["pill"])
+        .build();
+
+    let action_btn = gtk::Button::builder()
+        .label(if info.has_update {
+            "Update Now"
+        } else {
+            "Reinstall Latest"
+        })
+        .sensitive(info.asset_url.is_some())
+        .css_classes(if info.has_update {
+            vec!["suggested-action", "pill"]
+        } else {
+            vec!["pill"]
+        })
+        .build();
+
+    let restart_btn = gtk::Button::builder()
+        .label("Restart Kroma")
+        .visible(false)
+        .css_classes(["suggested-action", "pill"])
+        .build();
+
+    btn_row.append(&close_btn);
+    btn_row.append(&action_btn);
+    btn_row.append(&restart_btn);
+    body.append(&btn_row);
+
+    tv.set_content(Some(&body));
+    dialog.set_child(Some(&tv));
+
+    let updated_path: Rc<RefCell<Option<PathBuf>>> = Rc::new(RefCell::new(None));
+
+    {
+        let dlg_c = dialog.clone();
+        close_btn.connect_clicked(move |_| {
+            dlg_c.close();
+        });
+    }
+    {
+        let info_c = info.clone();
+        let spin_c = spinner.clone();
+        let lbl_c = status_label.clone();
+        let btn_c = action_btn.clone();
+        action_btn.connect_clicked(move |_| {
+            btn_c.set_sensitive(false);
+            spin_c.set_visible(true);
+            spin_c.start();
+            lbl_c.set_label(&format!(
+                "Downloading & installing {}…",
+                info_c.tag_name
+            ));
+            let info_bg = info_c.clone();
+            std::thread::spawn(move || {
+                let res = updater::perform_update(&info_bg).map_err(|e| e.to_string());
+                post_ui_event(UiEvent::UpdateCompleted(res));
+            });
+        });
+    }
+    {
+        let path_slot = Rc::clone(&updated_path);
+        let ui_c = Rc::clone(ui);
+        let dlg_c = dialog.clone();
+        restart_btn.connect_clicked(move |_| {
+            if let Some(bin_path) = path_slot.borrow().clone() {
+                match updater::relaunch_binary(&bin_path) {
+                    Ok(()) => {
+                        dlg_c.close();
+                        ui_c.window.close();
+                    }
+                    Err(e) => show_toast(&ui_c, &format!("Restart failed: {e}")),
+                }
+            }
+        });
+    }
+    {
+        let state_c = Rc::clone(state);
+        dialog.connect_closed(move |_| {
+            state_c.borrow_mut().update_dialog = None;
+        });
+    }
+
+    state.borrow_mut().update_dialog = Some(UpdateDialogSession {
+        status_label,
+        spinner,
+        action_btn,
+        restart_btn,
+        updated_path,
+    });
+
+    dialog.present(Some(&ui.window));
 }
 
 fn set_picture_from_path(picture: &gtk::Picture, path: &Path) {

@@ -1264,10 +1264,23 @@ fn set_gnome_shell_user_theme(name: &str) -> bool {
     run_set(name)
 }
 
+/// Returns the persistent executable path (`$APPIMAGE` when running as an AppImage,
+/// otherwise `std::env::current_exe()`).
+pub fn preferred_exec_path() -> Result<PathBuf> {
+    if let Some(appimage) = std::env::var_os("APPIMAGE").filter(|v| !v.is_empty()) {
+        return Ok(PathBuf::from(appimage));
+    }
+    std::env::current_exe().context("Could not determine current executable path")
+}
+
 /// Installs `dev.kroma.ThemeSwitcher.desktop`, scalable SVG & PNG icons, removes legacy
-/// `dev.xone.ThemeSwitcher.*` entries, and refreshes GNOME's icon & desktop caches.
+/// `dev.xone.ThemeSwitcher.*` entries, and refreshes icon & desktop caches.
 pub fn install_desktop_integration() -> Result<PathBuf> {
-    let exe = std::env::current_exe().context("Could not determine current executable path")?;
+    let exe = preferred_exec_path()?;
+    install_desktop_integration_for(&exe)
+}
+
+pub fn install_desktop_integration_for(exe: &Path) -> Result<PathBuf> {
     let exe_str = exe.display().to_string();
     let data_dir = dirs::data_local_dir().ok_or_else(|| anyhow!("No XDG data dir"))?;
 
@@ -1368,7 +1381,7 @@ pub fn set_watcher_service_enabled(enable: bool) -> Result<()> {
         .status();
 
     if enable {
-        let exe = std::env::current_exe().context("Could not determine current executable path")?;
+        let exe = preferred_exec_path()?;
         let unit = format!(
             r#"[Unit]
 Description=Kroma — Adaptive Wallpaper Theme Watcher

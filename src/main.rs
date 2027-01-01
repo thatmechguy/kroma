@@ -6,6 +6,7 @@ mod matcher;
 mod palette;
 mod templates;
 mod ui;
+mod updater;
 mod wallhaven;
 mod wallpaper;
 mod watcher;
@@ -190,6 +191,13 @@ enum Commands {
     Install {
         #[arg(long)]
         enable_watcher: bool,
+    },
+
+    /// Check GitHub Releases and update Kroma in place (AppImage or native binary)
+    Update {
+        /// Only check if a newer release is available without downloading
+        #[arg(long)]
+        check: bool,
     },
 }
 
@@ -474,6 +482,39 @@ fn main() -> Result<()> {
                 set_watcher_service_enabled(true)?;
                 println!("Enabled and started systemd user service: kroma-watcher.service");
             }
+            Ok(())
+        }
+        Commands::Update { check } => {
+            println!("Checking GitHub Releases for Kroma updates...");
+            let info = updater::check_for_update()?;
+            println!(
+                "Installed: v{} | Latest: {} ({})",
+                info.current_version,
+                info.tag_name,
+                if info.is_appimage {
+                    "AppImage"
+                } else {
+                    "Linux x86_64 binary"
+                }
+            );
+            if !info.has_update {
+                println!("Kroma is already up to date.");
+                return Ok(());
+            }
+            if check {
+                println!("Update available: {}", info.release_url);
+                return Ok(());
+            }
+            println!(
+                "Downloading {}...",
+                info.asset_name.as_deref().unwrap_or("release")
+            );
+            let res = updater::perform_update(&info)?;
+            println!(
+                "Updated Kroma to {} at {}",
+                res.installed_version,
+                res.target_path.display()
+            );
             Ok(())
         }
     }

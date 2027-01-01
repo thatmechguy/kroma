@@ -43,7 +43,23 @@ Kroma extracts the dominant colors from your wallpaper, matches **135+ official 
 
 ## Installation
 
-### Option A: Prebuilt Binary (Recommended)
+### Option A: AppImage (Portable, Zero Build)
+
+Download `Kroma-v*-x86_64.AppImage` from [GitHub Releases](https://github.com/thatmechguy/kroma/releases/latest), make it executable, and run it:
+
+```bash
+curl -fsSL https://api.github.com/repos/thatmechguy/kroma/releases/latest \
+  | grep -o 'https://[^"]*x86_64\.AppImage' \
+  | head -n 1 \
+  | xargs curl -fSL -o ~/Applications/Kroma.AppImage
+chmod +x ~/Applications/Kroma.AppImage
+~/Applications/Kroma.AppImage install   # Optional: creates .desktop launcher & icons
+~/Applications/Kroma.AppImage           # Launch Kroma
+```
+
+*(Make sure `mkdir -p ~/Applications` exists first, or save the AppImage anywhere you prefer. Running `Kroma.AppImage install` registers a `.desktop` launcher pointing directly to your AppImage.)*
+
+### Option B: Prebuilt Binary (Tarball)
 
 Download the latest `kroma-v*-x86_64-linux.tar.gz` archive from the [GitHub Releases](https://github.com/thatmechguy/kroma/releases/latest) page, or run:
 
@@ -61,7 +77,7 @@ rm -rf /tmp/kroma.tar.gz /tmp/kroma-*
 
 Pass `--enable-watcher` to `/tmp/kroma-*/install-release.sh` to also enable the automatic wallpaper watcher daemon. Both `install-release.sh` and `install.sh` automatically create the application launcher (`~/.local/share/applications/dev.kroma.ThemeSwitcher.desktop`) and install scalable SVG + PNG icons.
 
-### Option B: Build from Source
+### Option C: Build from Source
 
 #### 1. Install Build & Runtime Dependencies
 
@@ -125,7 +141,18 @@ kroma install --enable-watcher  # Optional: auto-theme whenever your wallpaper c
 
 ## Updating
 
-### If Installed from GitHub Releases (Prebuilt Binary)
+### In-App One-Click Update (Recommended)
+
+Click the **Update** icon in Kroma's header bar (or open the header menu → **Check for Updates**). Kroma automatically detects whether you are running the **AppImage** or a **native Linux binary**, downloads the matching asset from the latest GitHub Release, updates it in place, refreshes the `.desktop` entry, and lets you restart into the new version with one click.
+
+You can also update directly from the terminal:
+
+```bash
+kroma update           # Check & update directly in place
+kroma update --check   # Only check if a newer release is available
+```
+
+### Manual Update from GitHub Releases (Tarball)
 
 Re-run the release installer to pull the latest version, replace `~/.local/bin/kroma`, refresh desktop integration, and automatically restart `kroma-watcher.service` if active:
 
