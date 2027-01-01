@@ -99,17 +99,6 @@ impl SchemeType {
             Self::Muted => "Noctalia: understated minimal saturation for distraction-free focus",
         }
     }
-
-    pub fn index(self) -> u32 {
-        Self::ALL.iter().position(|&s| s == self).unwrap_or(0) as u32
-    }
-
-    pub fn from_index(idx: u32) -> Self {
-        Self::ALL
-            .get(idx as usize)
-            .copied()
-            .unwrap_or(Self::TonalSpot)
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

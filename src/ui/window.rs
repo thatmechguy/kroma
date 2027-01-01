@@ -12,9 +12,8 @@ use crate::templates::{
     apply_single_template, count_enabled, detect_installed_template_ids, undo_template,
     RenderContext, TemplateRegistry, TemplateSource,
 };
-use crate::updater::{
-    self, UpdateInfo, UpdateResult, CURRENT_VERSION,
-};
+use crate::ui::styles::{category_icon_name, format_file_size, BASE_APP_CSS};
+use crate::updater::{self, UpdateInfo, UpdateResult, CURRENT_VERSION};
 use crate::wallhaven::{
     self, cached_full_path, cached_thumbnail_path, download_preview, download_thumbnail,
     download_wallpaper, WallhavenQuery, WallhavenSearchResult, WallhavenWallpaper,
@@ -31,139 +30,6 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-
-const BASE_APP_CSS: &str = r#"
-.kroma-hero {
-    border-radius: 18px;
-    padding: 20px;
-    background-color: var(--card-bg-color, @card_bg_color);
-    border: 1px solid alpha(currentColor, 0.09);
-}
-
-.kroma-thumb-frame {
-    border-radius: 12px;
-    overflow: hidden;
-    border: 1px solid alpha(currentColor, 0.14);
-}
-
-.kroma-swatch {
-    min-width: 26px;
-    min-height: 26px;
-    border-radius: 999px;
-    border: 2px solid alpha(currentColor, 0.18);
-}
-
-.kroma-scheme-swatch {
-    min-width: 22px;
-    min-height: 22px;
-    border-radius: 6px;
-    border: 1px solid alpha(currentColor, 0.18);
-}
-
-.kroma-card {
-    border-radius: 16px;
-    padding: 12px;
-    border: 2px solid transparent;
-    transition: all 150ms ease;
-}
-
-.kroma-card:hover {
-    border-color: alpha(@accent_bg_color, 0.55);
-}
-
-.kroma-card-active {
-    border-color: @accent_bg_color;
-}
-
-.kroma-wh-card {
-    border-radius: 16px;
-    padding: 10px;
-    background-color: var(--card-bg-color, @card_bg_color);
-    border: 1px solid alpha(currentColor, 0.09);
-}
-
-.kroma-pill {
-    font-size: 11px;
-    font-weight: 700;
-    padding: 2px 8px;
-    border-radius: 999px;
-}
-
-.kroma-pill-official {
-    background-color: alpha(@accent_bg_color, 0.22);
-    color: @accent_color;
-}
-
-.kroma-pill-community {
-    background-color: alpha(currentColor, 0.10);
-}
-
-.kroma-pill-custom {
-    background-color: alpha(@success_color, 0.22);
-}
-
-.kroma-pill-installed {
-    background-color: alpha(@success_color, 0.20);
-    color: @success_color;
-}
-
-.kroma-pill-score {
-    background-color: alpha(@accent_bg_color, 0.16);
-    color: @accent_color;
-}
-
-.kroma-mini-dot {
-    min-width: 14px;
-    min-height: 14px;
-    border-radius: 999px;
-}
-
-.kroma-mini-bar {
-    min-height: 8px;
-    border-radius: 999px;
-}
-
-.kroma-filter-btn {
-    border-radius: 999px;
-    padding: 4px 12px;
-    font-weight: 600;
-}
-
-.kroma-tpl-row {
-    padding: 10px 14px;
-}
-
-.kroma-thumb-btn {
-    padding: 0;
-    border-radius: 12px;
-    border: 2px solid transparent;
-    background: transparent;
-    transition: border-color 150ms ease, opacity 150ms ease;
-}
-
-.kroma-thumb-btn:hover {
-    border-color: alpha(@accent_bg_color, 0.78);
-}
-
-.kroma-preview-stage {
-    background-color: rgba(10, 11, 15, 0.94);
-    border-radius: 14px;
-    border: 1px solid alpha(currentColor, 0.10);
-}
-
-.kroma-preview-loading {
-    background-color: rgba(16, 18, 24, 0.84);
-    color: #f4f6fb;
-    border-radius: 999px;
-    padding: 6px 14px;
-    border: 1px solid rgba(255, 255, 255, 0.14);
-}
-
-.kroma-preview-bar {
-    padding: 12px 16px;
-    border-top: 1px solid alpha(currentColor, 0.10);
-}
-"#;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SortOrder {
@@ -251,12 +117,11 @@ struct UpdateDialogSession {
 struct AppState {
     config: AppConfig,
     registry: PaletteRegistry,
-    /// Lazily populated when the App Theming tab is first opened (saves RAM & startup time).
     installed_template_ids: Option<HashSet<String>>,
     wallpaper: Option<WallpaperAnalysis>,
     dynamic_palette: Option<Palette>,
 
-    // Lazy dirty flags so hidden tabs never waste CPU/RAM rebuilding widgets
+    // Lazy dirty flags so hidden pages never waste CPU/RAM rebuilding widgets
     themes_dirty: bool,
     templates_dirty: bool,
     templates_initialized: bool,
@@ -280,11 +145,15 @@ struct AppState {
     wh_fetching: bool,
     wh_preview: Option<WallhavenPreviewSession>,
     wh_preview_token: u64,
+
+    // Update dialog state
     update_dialog: Option<UpdateDialogSession>,
     update_checking: bool,
 
+    // Scoped CSS providers (reloaded cleanly in place — zero provider leaks)
     live_theme_provider: gtk::CssProvider,
     hero_swatch_provider: gtk::CssProvider,
+    scheme_cards_provider: gtk::CssProvider,
     dynamic_card_provider: gtk::CssProvider,
     wh_color_provider: gtk::CssProvider,
     preview_color_provider: gtk::CssProvider,
@@ -294,10 +163,21 @@ struct AppState {
 struct UiRefs {
     window: adw::ApplicationWindow,
     toast_overlay: adw::ToastOverlay,
-    view_stack: adw::ViewStack,
+    split_view: adw::NavigationSplitView,
+    page_stack: gtk::Stack,
+    content_title: adw::WindowTitle,
+    nav_list: gtk::ListBox,
+    nav_themes_badge: gtk::Label,
+    nav_apps_badge: gtk::Label,
 
-    // Wallpaper / Overview section
+    // Pinned Sidebar Dock
+    dock_theme_label: gtk::Label,
+    dock_meta_label: gtk::Label,
+    dock_strip_box: gtk::Box,
+
+    // Page 1: Studio
     wallpaper_picture: gtk::Picture,
+    wallpaper_mood_pill: gtk::Label,
     wallpaper_name_label: gtk::Label,
     wallpaper_meta_label: gtk::Label,
     swatch_box: gtk::Box,
@@ -305,11 +185,14 @@ struct UiRefs {
     apply_best_btn: gtk::Button,
     apply_adaptive_btn: gtk::Button,
     scheme_desc_label: gtk::Label,
-    scheme_preview_box: gtk::Box,
+    scheme_flow_box: gtk::FlowBox,
     active_summary_title: gtk::Label,
     active_summary_subtitle: gtk::Label,
+    active_swatches_box: gtk::Box,
+    apps_status_title: gtk::Label,
+    apps_status_subtitle: gtk::Label,
 
-    // Wallhaven section
+    // Page 2: Wallhaven
     wh_scroll: gtk::ScrolledWindow,
     wh_search_entry: gtk::SearchEntry,
     wh_spinner: gtk::Spinner,
@@ -321,7 +204,7 @@ struct UiRefs {
     wh_bottom_next_btn: gtk::Button,
     wh_flow_box: gtk::FlowBox,
 
-    // Themes section
+    // Page 3: Themes
     flow_box: gtk::FlowBox,
     theme_count_label: gtk::Label,
     btn_all: gtk::ToggleButton,
@@ -329,20 +212,53 @@ struct UiRefs {
     btn_community: gtk::ToggleButton,
     btn_custom: gtk::ToggleButton,
 
-    // App Theming (Templates) section
+    // Page 4: App Theming
+    tpl_list_box: gtk::ListBox,
     tpl_summary_label: gtk::Label,
     tpl_count_label: gtk::Label,
-    tpl_list_box: gtk::ListBox,
     tpl_btn_all: gtk::ToggleButton,
     tpl_btn_official: gtk::ToggleButton,
     tpl_btn_community: gtk::ToggleButton,
     tpl_btn_enabled: gtk::ToggleButton,
     cat_dropdown: gtk::DropDown,
-    cat_keys: RefCell<Vec<String>>,
+    cat_keys: Rc<RefCell<Vec<String>>>,
 }
 
+const NAV_PAGES: &[(&str, &str, &str, &str)] = &[
+    (
+        "studio",
+        "Studio",
+        "Wallpaper palette & adaptive schemes",
+        "image-x-generic-symbolic",
+    ),
+    (
+        "wallhaven",
+        "Wallhaven",
+        "Discover & preview high-res wallpapers",
+        "folder-download-symbolic",
+    ),
+    (
+        "themes",
+        "Themes",
+        "Official & community Noctalia palettes",
+        "applications-graphics-symbolic",
+    ),
+    (
+        "app-theming",
+        "App Theming",
+        "Sync kroma.* templates across apps",
+        "application-x-executable-symbolic",
+    ),
+    (
+        "settings",
+        "Settings",
+        "Automation, shell integration & updates",
+        "emblem-system-symbolic",
+    ),
+];
+
 pub fn build_main_window(app: &adw::Application) {
-    let display = gdk::Display::default().expect("Could not connect to a display");
+    let display = gdk::Display::default().expect("Failed to connect to display");
 
     let base_provider = gtk::CssProvider::new();
     base_provider.load_from_string(BASE_APP_CSS);
@@ -366,25 +282,32 @@ pub fn build_main_window(app: &adw::Application) {
         gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 2,
     );
 
+    let scheme_cards_provider = gtk::CssProvider::new();
+    gtk::style_context_add_provider_for_display(
+        &display,
+        &scheme_cards_provider,
+        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 3,
+    );
+
     let dynamic_card_provider = gtk::CssProvider::new();
     gtk::style_context_add_provider_for_display(
         &display,
         &dynamic_card_provider,
-        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 3,
+        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 4,
     );
 
     let wh_color_provider = gtk::CssProvider::new();
     gtk::style_context_add_provider_for_display(
         &display,
         &wh_color_provider,
-        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 4,
+        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 5,
     );
 
     let preview_color_provider = gtk::CssProvider::new();
     gtk::style_context_add_provider_for_display(
         &display,
         &preview_color_provider,
-        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 5,
+        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 6,
     );
 
     let config = AppConfig::load();
@@ -431,6 +354,7 @@ pub fn build_main_window(app: &adw::Application) {
         update_checking: false,
         live_theme_provider,
         hero_swatch_provider,
+        scheme_cards_provider,
         dynamic_card_provider,
         wh_color_provider,
         preview_color_provider,
@@ -439,67 +363,260 @@ pub fn build_main_window(app: &adw::Application) {
 
     let window = adw::ApplicationWindow::builder()
         .application(app)
-        .title("Kroma — Adaptive Linux Theme Switcher")
+        .title("Kroma")
         .icon_name(APP_ID)
-        .default_width(1120)
-        .default_height(780)
+        .default_width(1180)
+        .default_height(800)
+        .width_request(520)
+        .height_request(560)
         .build();
 
     let toast_overlay = adw::ToastOverlay::new();
-    let toolbar_view = adw::ToolbarView::new();
-    let view_stack = adw::ViewStack::new();
 
-    // --- Header Bar ---
+    // =========================================================================
+    // NAVIGATION SPLIT VIEW (SIDEBAR RAIL + MAIN STUDIO STAGE)
+    // =========================================================================
+    let split_view = adw::NavigationSplitView::builder()
+        .min_sidebar_width(238.0)
+        .max_sidebar_width(270.0)
+        .sidebar_width_fraction(0.22)
+        .build();
+
+    // Responsive collapse below 780px
+    let collapse_bp = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+        adw::BreakpointConditionLengthType::MaxWidth,
+        780.0,
+        adw::LengthUnit::Px,
+    ));
+    collapse_bp.add_setter(&split_view, "collapsed", Some(&true.to_value()));
+    window.add_breakpoint(collapse_bp);
+
+    // --- LEFT SIDEBAR ---
+    let sidebar_toolbar = adw::ToolbarView::new();
+    let sidebar_header = adw::HeaderBar::builder()
+        .show_end_title_buttons(false)
+        .build();
+
+    let brand_box = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(8)
+        .valign(gtk::Align::Center)
+        .build();
+    let brand_icon = gtk::Image::builder()
+        .icon_name(APP_ID)
+        .pixel_size(22)
+        .build();
+    brand_box.append(&brand_icon);
+    brand_box.append(
+        &gtk::Label::builder()
+            .label("Kroma")
+            .css_classes(["title-4"])
+            .build(),
+    );
+    brand_box.append(
+        &gtk::Label::builder()
+            .label(format!("v{CURRENT_VERSION}"))
+            .css_classes(["kroma-brand-badge"])
+            .valign(gtk::Align::Center)
+            .build(),
+    );
+    sidebar_header.set_title_widget(Some(&brand_box));
+    sidebar_toolbar.add_top_bar(&sidebar_header);
+
+    let sidebar_body = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(6)
+        .vexpand(true)
+        .build();
+
+    let nav_list = gtk::ListBox::builder()
+        .selection_mode(gtk::SelectionMode::Single)
+        .css_classes(["navigation-sidebar", "kroma-nav-list"])
+        .vexpand(true)
+        .margin_top(6)
+        .build();
+
+    let nav_themes_badge = gtk::Label::builder()
+        .label("")
+        .css_classes(["kroma-nav-badge"])
+        .valign(gtk::Align::Center)
+        .build();
+    let nav_apps_badge = gtk::Label::builder()
+        .label("")
+        .css_classes(["kroma-nav-badge"])
+        .valign(gtk::Align::Center)
+        .build();
+
+    for &(id, label, _sub, icon_name) in NAV_PAGES {
+        let row_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(10)
+            .css_classes(["kroma-nav-row"])
+            .build();
+        row_box.append(&gtk::Image::from_icon_name(icon_name));
+        row_box.append(
+            &gtk::Label::builder()
+                .label(label)
+                .xalign(0.0)
+                .hexpand(true)
+                .css_classes(["heading"])
+                .build(),
+        );
+        if id == "themes" {
+            row_box.append(&nav_themes_badge);
+        } else if id == "app-theming" {
+            row_box.append(&nav_apps_badge);
+        }
+        let list_row = gtk::ListBoxRow::builder()
+            .name(id)
+            .child(&row_box)
+            .build();
+        nav_list.append(&list_row);
+    }
+    if let Some(first_row) = nav_list.row_at_index(0) {
+        nav_list.select_row(Some(&first_row));
+    }
+
+    let nav_scroll = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vexpand(true)
+        .child(&nav_list)
+        .build();
+    sidebar_body.append(&nav_scroll);
+
+    // Pinned Live Active Theme Dock + Segmented Mode Switcher at bottom of Sidebar
+    let sidebar_dock = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(8)
+        .css_classes(["kroma-sidebar-dock"])
+        .build();
+
+    let dock_header = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(6)
+        .build();
+    dock_header.append(
+        &gtk::Label::builder()
+            .label("ACTIVE THEME")
+            .xalign(0.0)
+            .hexpand(true)
+            .css_classes(["kroma-eyebrow"])
+            .build(),
+    );
+    sidebar_dock.append(&dock_header);
+
+    let dock_theme_label = gtk::Label::builder()
+        .label("Default Adwaita")
+        .xalign(0.0)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .css_classes(["heading"])
+        .build();
+    let dock_meta_label = gtk::Label::builder()
+        .label("")
+        .xalign(0.0)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .css_classes(["caption", "dim-label"])
+        .build();
+    let dock_strip_box = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .homogeneous(true)
+        .spacing(3)
+        .css_classes(["kroma-dock-strip"])
+        .build();
+
+    sidebar_dock.append(&dock_theme_label);
+    sidebar_dock.append(&dock_meta_label);
+    sidebar_dock.append(&dock_strip_box);
+
+    // Segmented Auto / Dark / Light pills
+    let seg_box = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .homogeneous(true)
+        .spacing(2)
+        .margin_top(4)
+        .css_classes(["kroma-seg-box"])
+        .build();
+
+    let mode_auto_btn = gtk::ToggleButton::builder()
+        .label("Auto")
+        .css_classes(["kroma-seg-btn"])
+        .build();
+    let mode_dark_btn = gtk::ToggleButton::builder()
+        .label("Dark")
+        .group(&mode_auto_btn)
+        .css_classes(["kroma-seg-btn"])
+        .build();
+    let mode_light_btn = gtk::ToggleButton::builder()
+        .label("Light")
+        .group(&mode_auto_btn)
+        .css_classes(["kroma-seg-btn"])
+        .build();
+
+    match state.borrow().config.appearance_mode {
+        AppearanceMode::Auto => mode_auto_btn.set_active(true),
+        AppearanceMode::Dark => mode_dark_btn.set_active(true),
+        AppearanceMode::Light => mode_light_btn.set_active(true),
+    }
+
+    seg_box.append(&mode_auto_btn);
+    seg_box.append(&mode_dark_btn);
+    seg_box.append(&mode_light_btn);
+    sidebar_dock.append(&seg_box);
+
+    sidebar_body.append(&sidebar_dock);
+    sidebar_toolbar.set_content(Some(&sidebar_body));
+
+    let sidebar_page = adw::NavigationPage::builder()
+        .title("Kroma")
+        .child(&sidebar_toolbar)
+        .build();
+    split_view.set_sidebar(Some(&sidebar_page));
+
+    // --- RIGHT CONTENT STAGE ---
+    let content_toolbar = adw::ToolbarView::new();
     let header = adw::HeaderBar::new();
-    let view_switcher = adw::ViewSwitcher::builder()
-        .stack(&view_stack)
-        .policy(adw::ViewSwitcherPolicy::Wide)
-        .build();
-    header.set_title_widget(Some(&view_switcher));
 
-    let sync_btn = gtk::Button::builder()
-        .label("Match Wallpaper")
-        .css_classes(["suggested-action", "pill"])
-        .tooltip_text("Extract colors from current GNOME wallpaper and apply best matching palette")
+    let sidebar_toggle_btn = gtk::Button::builder()
+        .icon_name("sidebar-show-symbolic")
+        .tooltip_text("Toggle navigation sidebar")
+        .visible(false)
         .build();
-    header.pack_start(&sync_btn);
+    split_view
+        .bind_property("collapsed", &sidebar_toggle_btn, "visible")
+        .sync_create()
+        .build();
+    header.pack_start(&sidebar_toggle_btn);
 
-    let mode_strings = gtk::StringList::new(&["Auto", "Dark", "Light"]);
-    let mode_dropdown = gtk::DropDown::builder()
-        .model(&mode_strings)
-        .tooltip_text("Color scheme variant")
-        .build();
-    let init_mode_idx = match state.borrow().config.appearance_mode {
-        AppearanceMode::Auto => 0,
-        AppearanceMode::Dark => 1,
-        AppearanceMode::Light => 2,
-    };
-    mode_dropdown.set_selected(init_mode_idx);
-    header.pack_end(&mode_dropdown);
+    let content_title = adw::WindowTitle::new("Studio", "Wallpaper palette & adaptive schemes");
+    header.set_title_widget(Some(&content_title));
 
     let menu_popover = gtk::Popover::new();
     let menu_box = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
-        .spacing(8)
+        .spacing(6)
         .margin_top(10)
         .margin_bottom(10)
-        .margin_start(12)
-        .margin_end(12)
-        .width_request(250)
+        .margin_start(10)
+        .margin_end(10)
+        .width_request(240)
         .build();
 
     let sync_api_btn = gtk::Button::builder()
-        .label("Sync Community Themes (API)")
+        .label("Sync Community Themes")
+        .css_classes(["flat"])
         .build();
     let check_update_menu_btn = gtk::Button::builder()
         .label(format!("Check for Updates (v{CURRENT_VERSION})"))
+        .css_classes(["flat"])
         .build();
     let install_desktop_btn = gtk::Button::builder()
         .label("Install App Launcher (.desktop)")
+        .css_classes(["flat"])
         .build();
     let reset_btn = gtk::Button::builder()
-        .label("Reset Desktop Theme to Default")
-        .css_classes(["destructive-action"])
+        .label("Reset Desktop Theme")
+        .css_classes(["destructive-action", "pill"])
+        .margin_top(4)
         .build();
 
     menu_box.append(&sync_api_btn);
@@ -512,57 +629,92 @@ pub fn build_main_window(app: &adw::Application) {
     let menu_btn = gtk::MenuButton::builder()
         .icon_name("open-menu-symbolic")
         .popover(&menu_popover)
-        .tooltip_text("Actions")
+        .tooltip_text("More actions")
         .build();
-    header.pack_end(&menu_btn);
-
     let update_header_btn = gtk::Button::builder()
         .icon_name("software-update-available-symbolic")
-        .tooltip_text(format!("Check for Kroma updates (current: v{CURRENT_VERSION})"))
+        .tooltip_text(format!("Check for Kroma updates (v{CURRENT_VERSION})"))
         .build();
+    let sync_btn = gtk::Button::builder()
+        .label("Match Wallpaper")
+        .css_classes(["suggested-action", "pill"])
+        .tooltip_text("Extract colors from active wallpaper and apply best-matching theme")
+        .build();
+
+    header.pack_end(&menu_btn);
     header.pack_end(&update_header_btn);
+    header.pack_end(&sync_btn);
+    content_toolbar.add_top_bar(&header);
 
-    toolbar_view.add_top_bar(&header);
+    let page_stack = gtk::Stack::builder()
+        .transition_type(gtk::StackTransitionType::Crossfade)
+        .transition_duration(160)
+        .vexpand(true)
+        .hexpand(true)
+        .build();
 
     // =========================================================================
-    // SECTION 1: WALLPAPER & OVERVIEW
+    // PAGE 1: STUDIO (WALLPAPER HERO + LIVE 10-SCHEME GALLERY + BENTO STATUS)
     // =========================================================================
-    let overview_scroll = gtk::ScrolledWindow::builder()
+    let studio_scroll = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .vexpand(true)
         .build();
-    let overview_clamp = adw::Clamp::builder()
-        .maximum_size(1040)
+    let studio_clamp = adw::Clamp::builder()
+        .maximum_size(1060)
         .margin_top(20)
-        .margin_bottom(28)
-        .margin_start(20)
-        .margin_end(20)
+        .margin_bottom(30)
+        .margin_start(22)
+        .margin_end(22)
         .build();
-    let overview_box = gtk::Box::builder()
+    let studio_box = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
-        .spacing(18)
+        .spacing(20)
         .build();
 
-    // Wallpaper Hero Card
+    // 1A. Wallpaper Hero Showcase Card
     let hero_box = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
-        .spacing(22)
-        .css_classes(["kroma-hero"])
+        .spacing(24)
+        .css_classes(["kroma-studio-hero"])
         .build();
 
     let wallpaper_picture = gtk::Picture::builder()
-        .width_request(280)
-        .height_request(164)
+        .width_request(330)
+        .height_request(200)
         .can_shrink(true)
         .content_fit(gtk::ContentFit::Cover)
         .css_classes(["kroma-thumb-frame"])
         .build();
 
+    let wallpaper_mood_pill = gtk::Label::builder()
+        .label("Detecting…")
+        .halign(gtk::Align::Start)
+        .valign(gtk::Align::End)
+        .margin_start(10)
+        .margin_bottom(10)
+        .css_classes(["kroma-glass-pill"])
+        .build();
+
+    let preview_hint_pill = gtk::Label::builder()
+        .label("Preview")
+        .halign(gtk::Align::End)
+        .valign(gtk::Align::End)
+        .margin_end(10)
+        .margin_bottom(10)
+        .css_classes(["kroma-glass-pill"])
+        .build();
+
+    let hero_pic_overlay = gtk::Overlay::new();
+    hero_pic_overlay.set_child(Some(&wallpaper_picture));
+    hero_pic_overlay.add_overlay(&wallpaper_mood_pill);
+    hero_pic_overlay.add_overlay(&preview_hint_pill);
+
     let wallpaper_preview_btn = gtk::Button::builder()
         .has_frame(false)
-        .child(&wallpaper_picture)
+        .child(&hero_pic_overlay)
         .valign(gtk::Align::Center)
-        .tooltip_text("Click to preview current wallpaper")
+        .tooltip_text("Click to inspect full wallpaper & extracted palette")
         .css_classes(["kroma-thumb-btn"])
         .build();
     wallpaper_preview_btn.set_cursor_from_name(Some("pointer"));
@@ -574,38 +726,53 @@ pub fn build_main_window(app: &adw::Application) {
         .valign(gtk::Align::Center)
         .build();
 
-    hero_info.append(
+    let env_row = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(8)
+        .build();
+    env_row.append(
         &gtk::Label::builder()
-            .label(format!("CURRENT WALLPAPER · {}", de.display_label().to_uppercase()))
-            .xalign(0.0)
-            .css_classes(["caption-heading", "dim-label"])
+            .label("ACTIVE WALLPAPER")
+            .css_classes(["kroma-eyebrow"])
             .build(),
     );
+    env_row.append(
+        &gtk::Label::builder()
+            .label(de.display_label())
+            .css_classes(["kroma-pill", "kroma-pill-official"])
+            .build(),
+    );
+    hero_info.append(&env_row);
 
     let wallpaper_name_label = gtk::Label::builder()
-        .label("Detecting wallpaper...")
+        .label("Detecting wallpaper…")
         .xalign(0.0)
         .ellipsize(gtk::pango::EllipsizeMode::End)
-        .css_classes(["title-2"])
+        .css_classes(["title-1"])
         .build();
 
     let wallpaper_meta_label = gtk::Label::builder()
         .label("")
         .xalign(0.0)
         .ellipsize(gtk::pango::EllipsizeMode::Middle)
-        .css_classes(["caption", "dim-label"])
+        .css_classes(["caption", "dim-label", "kroma-mono"])
         .build();
 
+    let swatch_row = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(10)
+        .margin_top(4)
+        .build();
     let swatch_box = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
         .spacing(8)
-        .margin_top(2)
         .build();
+    swatch_row.append(&swatch_box);
 
     let top_match_label = gtk::Label::builder()
         .label("")
         .xalign(0.0)
-        .margin_top(4)
+        .margin_top(2)
         .css_classes(["heading"])
         .build();
 
@@ -624,7 +791,7 @@ pub fn build_main_window(app: &adw::Application) {
         .css_classes(["pill"])
         .build();
     let jump_wh_btn = gtk::Button::builder()
-        .label("Browse Wallhaven")
+        .label("Wallhaven")
         .css_classes(["pill"])
         .build();
 
@@ -634,193 +801,177 @@ pub fn build_main_window(app: &adw::Application) {
 
     hero_info.append(&wallpaper_name_label);
     hero_info.append(&wallpaper_meta_label);
-    hero_info.append(&swatch_box);
+    hero_info.append(&swatch_row);
     hero_info.append(&top_match_label);
     hero_info.append(&hero_actions);
 
     hero_box.append(&wallpaper_preview_btn);
     hero_box.append(&hero_info);
-    overview_box.append(&hero_box);
+    studio_box.append(&hero_box);
 
-    // Dynamic Scheme Type Card
-    let scheme_card = gtk::Box::builder()
-        .orientation(gtk::Orientation::Horizontal)
-        .spacing(18)
-        .css_classes(["kroma-hero"])
-        .build();
-
-    let scheme_left = gtk::Box::builder()
+    // 1B. Live Adaptive Schemes Gallery (all 10 Material 3 + Noctalia schemes visually clickable!)
+    let scheme_section = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
-        .spacing(6)
-        .hexpand(true)
-        .valign(gtk::Align::Center)
+        .spacing(14)
+        .css_classes(["kroma-card-surface"])
         .build();
 
-    scheme_left.append(
-        &gtk::Label::builder()
-            .label("DYNAMIC SCHEME TYPE (MATERIAL YOU)")
-            .xalign(0.0)
-            .css_classes(["caption-heading", "dim-label"])
-            .build(),
-    );
-
-    let scheme_title_row = gtk::Box::builder()
+    let scheme_header = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
         .spacing(12)
         .build();
-
-    let scheme_labels: Vec<&str> = SchemeType::ALL.iter().map(|s| s.label()).collect();
-    let scheme_model = gtk::StringList::new(&scheme_labels);
-    let scheme_dropdown = gtk::DropDown::builder()
-        .model(&scheme_model)
-        .selected(state.borrow().config.scheme_type.index())
-        .valign(gtk::Align::Center)
+    let scheme_title_col = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(3)
+        .hexpand(true)
         .build();
-
-    let scheme_preview_box = gtk::Box::builder()
-        .orientation(gtk::Orientation::Horizontal)
-        .spacing(6)
-        .valign(gtk::Align::Center)
-        .build();
-
-    scheme_title_row.append(&scheme_dropdown);
-    scheme_title_row.append(&scheme_preview_box);
-    scheme_left.append(&scheme_title_row);
-
+    scheme_title_col.append(
+        &gtk::Label::builder()
+            .label("ADAPTIVE COLOR SCHEMES · MATERIAL 3 & NOCTALIA")
+            .xalign(0.0)
+            .css_classes(["kroma-eyebrow"])
+            .build(),
+    );
     let scheme_desc_label = gtk::Label::builder()
         .label(state.borrow().config.scheme_type.description())
         .xalign(0.0)
+        .wrap(true)
         .css_classes(["caption", "dim-label"])
         .build();
-    scheme_left.append(&scheme_desc_label);
+    scheme_title_col.append(&scheme_desc_label);
 
     let apply_adaptive_btn = gtk::Button::builder()
         .label("Apply Adaptive Scheme")
         .valign(gtk::Align::Center)
         .css_classes(["suggested-action", "pill"])
         .build();
+    scheme_header.append(&scheme_title_col);
+    scheme_header.append(&apply_adaptive_btn);
+    scheme_section.append(&scheme_header);
 
-    scheme_card.append(&scheme_left);
-    scheme_card.append(&apply_adaptive_btn);
-    overview_box.append(&scheme_card);
+    let scheme_flow_box = gtk::FlowBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .homogeneous(true)
+        .row_spacing(10)
+        .column_spacing(10)
+        .min_children_per_line(2)
+        .max_children_per_line(5)
+        .valign(gtk::Align::Start)
+        .build();
+    scheme_section.append(&scheme_flow_box);
+    studio_box.append(&scheme_section);
 
-    // Active Configuration Card
-    let active_card = gtk::Box::builder()
+    // 1C. Bottom Bento Status Row (2 balanced side-by-side summary cards)
+    let bento_row = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
         .spacing(16)
-        .css_classes(["kroma-hero"])
+        .homogeneous(true)
         .build();
 
-    let active_text_box = gtk::Box::builder()
+    // Left Bento: Active Palette Live Breakdown
+    let active_card = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
-        .spacing(4)
-        .hexpand(true)
-        .valign(gtk::Align::Center)
+        .spacing(10)
+        .css_classes(["kroma-card-surface"])
         .build();
-    active_text_box.append(
+    let active_top = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(8)
+        .build();
+    active_top.append(
         &gtk::Label::builder()
-            .label("ACTIVE CONFIGURATION")
+            .label("ACTIVE PALETTE")
             .xalign(0.0)
-            .css_classes(["caption-heading", "dim-label"])
+            .hexpand(true)
+            .css_classes(["kroma-eyebrow"])
             .build(),
     );
+    let jump_themes_btn = gtk::Button::builder()
+        .label("Browse Themes")
+        .css_classes(["pill"])
+        .build();
+    active_top.append(&jump_themes_btn);
+
     let active_summary_title = gtk::Label::builder()
-        .label("Default GNOME / Adwaita")
+        .label("Default Adwaita")
         .xalign(0.0)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
         .css_classes(["title-3"])
         .build();
     let active_summary_subtitle = gtk::Label::builder()
         .label("")
         .xalign(0.0)
+        .wrap(true)
         .css_classes(["caption", "dim-label"])
         .build();
-    active_text_box.append(&active_summary_title);
-    active_text_box.append(&active_summary_subtitle);
-
-    let jump_themes_btn = gtk::Button::builder()
-        .label("Browse Themes")
-        .valign(gtk::Align::Center)
-        .css_classes(["pill"])
+    let active_swatches_box = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(8)
+        .margin_top(2)
         .build();
+
+    active_card.append(&active_top);
+    active_card.append(&active_summary_title);
+    active_card.append(&active_summary_subtitle);
+    active_card.append(&active_swatches_box);
+
+    // Right Bento: App Theming & Shell Status
+    let apps_card = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(10)
+        .css_classes(["kroma-card-surface"])
+        .build();
+    let apps_top = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(8)
+        .build();
+    apps_top.append(
+        &gtk::Label::builder()
+            .label("APP & SHELL SYNC")
+            .xalign(0.0)
+            .hexpand(true)
+            .css_classes(["kroma-eyebrow"])
+            .build(),
+    );
     let jump_apps_btn = gtk::Button::builder()
-        .label("App Templates")
-        .valign(gtk::Align::Center)
+        .label("Manage Apps")
         .css_classes(["pill"])
         .build();
+    apps_top.append(&jump_apps_btn);
 
-    active_card.append(&active_text_box);
-    active_card.append(&jump_themes_btn);
-    active_card.append(&jump_apps_btn);
-    overview_box.append(&active_card);
-
-    // PreferencesGroup
-    let prefs_group = adw::PreferencesGroup::builder()
-        .title("Wallpaper Automation & Desktop Integration")
-        .description(format!(
-            "Detected: {} — Kroma applies GTK, Qt/KDE, compositor, and kroma.* app templates",
-            de.display_label()
-        ))
+    let apps_status_title = gtk::Label::builder()
+        .label("kroma.* Templates")
+        .xalign(0.0)
+        .css_classes(["title-3"])
         .build();
-
-    let auto_watch_row = adw::SwitchRow::builder()
-        .title("Auto-Switch on Wallpaper Change")
-        .subtitle("Automatically match and apply the closest theme while Kroma is running")
-        .active(state.borrow().config.auto_watch)
+    let apps_status_subtitle = gtk::Label::builder()
+        .label("")
+        .xalign(0.0)
+        .wrap(true)
+        .css_classes(["caption", "dim-label"])
         .build();
-    let brightness_row = adw::SwitchRow::builder()
-        .title("Auto Dark / Light from Wallpaper Brightness")
-        .subtitle("When Appearance Mode is Auto, select Dark or Light based on wallpaper luminance")
-        .active(state.borrow().config.detect_mode_from_wallpaper)
-        .build();
-    let daemon_row = adw::SwitchRow::builder()
-        .title("Background Autostart Watcher (systemd)")
-        .subtitle("Run kroma-watcher.service in the background even when closed")
-        .active(is_watcher_service_enabled())
-        .build();
-    let gnome_accent_row = adw::SwitchRow::builder()
-        .title("Sync Native GNOME Accent Color")
-        .subtitle("Map the active primary color to GNOME's system accent-color")
-        .active(state.borrow().config.apply_gnome_accent)
-        .build();
-    let shell_subtitle = if is_user_theme_extension_installed() {
-        "Apply Kroma theme to top bar, Quick Settings, calendar, dash & overview (User Themes detected)"
-    } else {
-        "Write ~/.local/share/themes/Kroma/gnome-shell/gnome-shell.css (install & enable GNOME 'User Themes' extension to activate)"
-    };
-    let gnome_shell_row = adw::SwitchRow::builder()
-        .title("GNOME Shell Theme (Kroma)")
-        .subtitle(shell_subtitle)
-        .active(state.borrow().config.apply_gnome_shell)
-        .build();
-    let wh_apikey_row = adw::PasswordEntryRow::builder()
-        .title("Wallhaven API Key (Optional)")
-        .text(
-            state
-                .borrow()
-                .config
-                .wallhaven_api_key
-                .as_deref()
-                .unwrap_or(""),
-        )
+    let jump_settings_btn = gtk::Button::builder()
+        .label("Automation & Shell Settings")
+        .halign(gtk::Align::Start)
+        .margin_top(2)
+        .css_classes(["flat"])
         .build();
 
-    prefs_group.add(&auto_watch_row);
-    prefs_group.add(&brightness_row);
-    prefs_group.add(&daemon_row);
-    if de.is_gnome_family() {
-        prefs_group.add(&gnome_accent_row);
-        prefs_group.add(&gnome_shell_row);
-    }
-    prefs_group.add(&wh_apikey_row);
-    overview_box.append(&prefs_group);
+    apps_card.append(&apps_top);
+    apps_card.append(&apps_status_title);
+    apps_card.append(&apps_status_subtitle);
+    apps_card.append(&jump_settings_btn);
 
-    overview_clamp.set_child(Some(&overview_box));
-    overview_scroll.set_child(Some(&overview_clamp));
-    let overview_page = view_stack.add_titled(&overview_scroll, Some("wallpaper"), "Wallpaper");
-    overview_page.set_icon_name(Some("image-x-generic-symbolic"));
+    bento_row.append(&active_card);
+    bento_row.append(&apps_card);
+    studio_box.append(&bento_row);
+
+    studio_clamp.set_child(Some(&studio_box));
+    studio_scroll.set_child(Some(&studio_clamp));
+    page_stack.add_named(&studio_scroll, Some("studio"));
 
     // =========================================================================
-    // SECTION 2: WALLHAVEN WALLPAPER BROWSER
+    // PAGE 2: WALLHAVEN DISCOVERY GALLERY
     // =========================================================================
     let wh_scroll = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
@@ -830,21 +981,26 @@ pub fn build_main_window(app: &adw::Application) {
         .maximum_size(1200)
         .margin_top(18)
         .margin_bottom(28)
-        .margin_start(18)
-        .margin_end(18)
+        .margin_start(20)
+        .margin_end(20)
         .build();
     let wh_box = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
-        .spacing(14)
+        .spacing(16)
+        .build();
+
+    let wh_toolbar_card = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(10)
+        .css_classes(["kroma-toolbar-card"])
         .build();
 
     let wh_search_row = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
         .spacing(10)
         .build();
-
     let wh_search_entry = gtk::SearchEntry::builder()
-        .placeholder_text("Search Wallhaven (e.g. cyberpunk, forest, minimal, nord, space, anime)…")
+        .placeholder_text("Search Wallhaven (cyberpunk, forest, minimal, nord, space, anime)…")
         .hexpand(true)
         .build();
     let wh_fetch_btn = gtk::Button::builder()
@@ -856,17 +1012,14 @@ pub fn build_main_window(app: &adw::Application) {
         .icon_name("media-playlist-shuffle-symbolic")
         .css_classes(["pill"])
         .build();
-
     wh_search_row.append(&wh_search_entry);
     wh_search_row.append(&wh_fetch_btn);
     wh_search_row.append(&wh_random_btn);
-    wh_box.append(&wh_search_row);
 
     let wh_filter_row = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
         .spacing(8)
         .build();
-
     let wh_sort_model = gtk::StringList::new(&[
         "Sort: Toplist",
         "Sort: Favorites",
@@ -904,16 +1057,18 @@ pub fn build_main_window(app: &adw::Application) {
     wh_filter_row.append(&wh_res_dd);
     wh_filter_row.append(&wh_range_dd);
     wh_filter_row.append(&wh_color_toggle);
-    wh_box.append(&wh_filter_row);
+
+    wh_toolbar_card.append(&wh_search_row);
+    wh_toolbar_card.append(&wh_filter_row);
+    wh_box.append(&wh_toolbar_card);
 
     let wh_status_row = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
         .spacing(10)
         .build();
-
     let wh_spinner = gtk::Spinner::new();
     let wh_status_label = gtk::Label::builder()
-        .label("Click Search or open this tab to fetch wallpapers from Wallhaven.cc")
+        .label("Open this page or click Search to browse Wallhaven.cc")
         .xalign(0.0)
         .hexpand(true)
         .css_classes(["caption", "dim-label"])
@@ -928,7 +1083,6 @@ pub fn build_main_window(app: &adw::Application) {
         .sensitive(false)
         .css_classes(["pill"])
         .build();
-
     wh_status_row.append(&wh_spinner);
     wh_status_row.append(&wh_status_label);
     wh_status_row.append(&wh_prev_btn);
@@ -938,8 +1092,8 @@ pub fn build_main_window(app: &adw::Application) {
     let wh_flow_box = gtk::FlowBox::builder()
         .selection_mode(gtk::SelectionMode::None)
         .homogeneous(true)
-        .row_spacing(14)
-        .column_spacing(14)
+        .row_spacing(16)
+        .column_spacing(16)
         .min_children_per_line(2)
         .max_children_per_line(3)
         .valign(gtk::Align::Start)
@@ -952,7 +1106,6 @@ pub fn build_main_window(app: &adw::Application) {
         .halign(gtk::Align::Center)
         .margin_top(6)
         .build();
-
     let wh_bottom_prev_btn = gtk::Button::builder()
         .label("Previous")
         .sensitive(false)
@@ -967,7 +1120,6 @@ pub fn build_main_window(app: &adw::Application) {
         .sensitive(false)
         .css_classes(["pill"])
         .build();
-
     wh_bottom_row.append(&wh_bottom_prev_btn);
     wh_bottom_row.append(&wh_bottom_page_label);
     wh_bottom_row.append(&wh_bottom_next_btn);
@@ -975,11 +1127,10 @@ pub fn build_main_window(app: &adw::Application) {
 
     wh_clamp.set_child(Some(&wh_box));
     wh_scroll.set_child(Some(&wh_clamp));
-    let wh_page = view_stack.add_titled(&wh_scroll, Some("wallhaven"), "Wallhaven");
-    wh_page.set_icon_name(Some("folder-download-symbolic"));
+    page_stack.add_named(&wh_scroll, Some("wallhaven"));
 
     // =========================================================================
-    // SECTION 3: THEMES (LAZILY POPULATED)
+    // PAGE 3: THEMES (MINI-WINDOW NOCTALIA PALETTE CARDS)
     // =========================================================================
     let themes_scroll = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
@@ -988,52 +1139,44 @@ pub fn build_main_window(app: &adw::Application) {
     let themes_clamp = adw::Clamp::builder()
         .maximum_size(1200)
         .margin_top(18)
-        .margin_bottom(24)
-        .margin_start(18)
-        .margin_end(18)
+        .margin_bottom(28)
+        .margin_start(20)
+        .margin_end(20)
         .build();
     let themes_box = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
-        .spacing(14)
+        .spacing(16)
         .build();
 
-    let themes_header_row = gtk::Box::builder()
-        .orientation(gtk::Orientation::Horizontal)
-        .spacing(12)
-        .build();
-    let themes_heading_box = gtk::Box::builder()
+    let themes_toolbar = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
-        .spacing(2)
+        .spacing(10)
+        .css_classes(["kroma-toolbar-card"])
+        .build();
+
+    let themes_top = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(10)
+        .build();
+    let theme_search_entry = gtk::SearchEntry::builder()
+        .placeholder_text("Search 135+ Noctalia themes (Catppuccin, Nord, Tokyo-Night, Gruvbox…)")
         .hexpand(true)
         .build();
-    themes_heading_box.append(
-        &gtk::Label::builder()
-            .label("Noctalia Themes")
-            .xalign(0.0)
-            .css_classes(["title-2"])
-            .build(),
-    );
-    let theme_count_label = gtk::Label::builder()
-        .xalign(0.0)
-        .css_classes(["caption", "dim-label"])
-        .build();
-    themes_heading_box.append(&theme_count_label);
-
+    let sort_strings = gtk::StringList::new(&["Sort: Best Match", "Sort: A–Z"]);
+    let sort_dropdown = gtk::DropDown::builder().model(&sort_strings).build();
     let themes_sync_api_btn = gtk::Button::builder()
-        .label("Sync Community Themes")
+        .label("Sync API")
         .icon_name("emblem-synchronizing-symbolic")
-        .valign(gtk::Align::Center)
         .css_classes(["pill"])
         .build();
-    themes_header_row.append(&themes_heading_box);
-    themes_header_row.append(&themes_sync_api_btn);
-    themes_box.append(&themes_header_row);
+    themes_top.append(&theme_search_entry);
+    themes_top.append(&sort_dropdown);
+    themes_top.append(&themes_sync_api_btn);
 
-    let theme_controls = gtk::Box::builder()
+    let theme_filters = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
         .spacing(8)
         .build();
-
     let btn_all = gtk::ToggleButton::builder()
         .label("All")
         .css_classes(["kroma-filter-btn"])
@@ -1061,27 +1204,28 @@ pub fn build_main_window(app: &adw::Application) {
         SourceFilter::Custom => btn_custom.set_active(true),
     }
 
-    let theme_search_entry = gtk::SearchEntry::builder()
-        .placeholder_text("Search official & community themes (Catppuccin, Nord, Gruvbox, Aura…)")
+    let theme_count_label = gtk::Label::builder()
+        .xalign(1.0)
         .hexpand(true)
+        .valign(gtk::Align::Center)
+        .css_classes(["caption", "dim-label"])
         .build();
 
-    let sort_strings = gtk::StringList::new(&["Sort: Best Match", "Sort: A–Z"]);
-    let sort_dropdown = gtk::DropDown::builder().model(&sort_strings).build();
+    theme_filters.append(&btn_all);
+    theme_filters.append(&btn_official);
+    theme_filters.append(&btn_community);
+    theme_filters.append(&btn_custom);
+    theme_filters.append(&theme_count_label);
 
-    theme_controls.append(&btn_all);
-    theme_controls.append(&btn_official);
-    theme_controls.append(&btn_community);
-    theme_controls.append(&btn_custom);
-    theme_controls.append(&theme_search_entry);
-    theme_controls.append(&sort_dropdown);
-    themes_box.append(&theme_controls);
+    themes_toolbar.append(&themes_top);
+    themes_toolbar.append(&theme_filters);
+    themes_box.append(&themes_toolbar);
 
     let flow_box = gtk::FlowBox::builder()
         .selection_mode(gtk::SelectionMode::None)
         .homogeneous(true)
-        .row_spacing(12)
-        .column_spacing(12)
+        .row_spacing(14)
+        .column_spacing(14)
         .min_children_per_line(2)
         .max_children_per_line(4)
         .valign(gtk::Align::Start)
@@ -1090,32 +1234,31 @@ pub fn build_main_window(app: &adw::Application) {
 
     themes_clamp.set_child(Some(&themes_box));
     themes_scroll.set_child(Some(&themes_clamp));
-    let themes_page = view_stack.add_titled(&themes_scroll, Some("themes"), "Themes");
-    themes_page.set_icon_name(Some("applications-graphics-symbolic"));
+    page_stack.add_named(&themes_scroll, Some("themes"));
 
     // =========================================================================
-    // SECTION 4: APPLICATION THEMING (LAZILY DECOMPRESSED & POPULATED)
+    // PAGE 4: APP THEMING (CATEGORIZED kroma.* TEMPLATES)
     // =========================================================================
     let apps_scroll = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .vexpand(true)
         .build();
     let apps_clamp = adw::Clamp::builder()
-        .maximum_size(1120)
+        .maximum_size(1100)
         .margin_top(18)
         .margin_bottom(28)
-        .margin_start(18)
-        .margin_end(18)
+        .margin_start(20)
+        .margin_end(20)
         .build();
     let apps_box = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
-        .spacing(14)
+        .spacing(16)
         .build();
 
     let tpl_banner = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
         .spacing(16)
-        .css_classes(["kroma-hero"])
+        .css_classes(["kroma-card-surface"])
         .build();
 
     let tpl_banner_text = gtk::Box::builder()
@@ -1125,14 +1268,14 @@ pub fn build_main_window(app: &adw::Application) {
         .build();
     tpl_banner_text.append(
         &gtk::Label::builder()
-            .label("Application Theming Templates (kroma.*)")
+            .label("APPLICATION & COMPOSITOR TEMPLATES")
             .xalign(0.0)
-            .css_classes(["title-2"])
+            .css_classes(["kroma-eyebrow"])
             .build(),
     );
     let tpl_summary_label = gtk::Label::builder()
         .xalign(0.0)
-        .css_classes(["caption", "dim-label"])
+        .css_classes(["heading"])
         .build();
     tpl_banner_text.append(&tpl_summary_label);
 
@@ -1143,7 +1286,7 @@ pub fn build_main_window(app: &adw::Application) {
         .build();
     hooks_box.append(
         &gtk::Label::builder()
-            .label("Run Post-Hooks")
+            .label("Post-Hooks")
             .css_classes(["caption-heading"])
             .build(),
     );
@@ -1164,11 +1307,31 @@ pub fn build_main_window(app: &adw::Application) {
     tpl_banner.append(&apply_templates_now_btn);
     apps_box.append(&tpl_banner);
 
+    let tpl_toolbar = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(10)
+        .css_classes(["kroma-toolbar-card"])
+        .build();
+
+    let tpl_search_row = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(10)
+        .build();
+    let tpl_search_entry = gtk::SearchEntry::builder()
+        .placeholder_text(
+            "Search templates (GNOME Shell, GTK, Ptyxis, Alacritty, Starship, Fastfetch, Papirus…)",
+        )
+        .hexpand(true)
+        .build();
+    let cat_model = gtk::StringList::new(&["All Categories"]);
+    let cat_dropdown = gtk::DropDown::builder().model(&cat_model).build();
+    tpl_search_row.append(&tpl_search_entry);
+    tpl_search_row.append(&cat_dropdown);
+
     let tpl_filter_row = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
         .spacing(8)
         .build();
-
     let tpl_btn_all = gtk::ToggleButton::builder()
         .label("All")
         .active(true)
@@ -1189,20 +1352,15 @@ pub fn build_main_window(app: &adw::Application) {
         .group(&tpl_btn_all)
         .css_classes(["kroma-filter-btn"])
         .build();
-
     let installed_only_btn = gtk::ToggleButton::builder()
         .label("Installed Only")
         .css_classes(["kroma-filter-btn"])
         .build();
-
-    let cat_model = gtk::StringList::new(&["All Categories"]);
-    let cat_dropdown = gtk::DropDown::builder().model(&cat_model).build();
-
-    let tpl_search_entry = gtk::SearchEntry::builder()
-        .placeholder_text(
-            "Search app templates (GTK, Ptyxis, Starship, Fastfetch, Papirus, Kitty, Discord…)",
-        )
+    let tpl_count_label = gtk::Label::builder()
+        .xalign(1.0)
         .hexpand(true)
+        .valign(gtk::Align::Center)
+        .css_classes(["caption", "dim-label"])
         .build();
 
     tpl_filter_row.append(&tpl_btn_all);
@@ -1210,15 +1368,11 @@ pub fn build_main_window(app: &adw::Application) {
     tpl_filter_row.append(&tpl_btn_community);
     tpl_filter_row.append(&tpl_btn_enabled);
     tpl_filter_row.append(&installed_only_btn);
-    tpl_filter_row.append(&cat_dropdown);
-    apps_box.append(&tpl_filter_row);
-    apps_box.append(&tpl_search_entry);
+    tpl_filter_row.append(&tpl_count_label);
 
-    let tpl_count_label = gtk::Label::builder()
-        .xalign(0.0)
-        .css_classes(["caption", "dim-label"])
-        .build();
-    apps_box.append(&tpl_count_label);
+    tpl_toolbar.append(&tpl_search_row);
+    tpl_toolbar.append(&tpl_filter_row);
+    apps_box.append(&tpl_toolbar);
 
     let tpl_list_box = gtk::ListBox::builder()
         .selection_mode(gtk::SelectionMode::None)
@@ -1228,24 +1382,179 @@ pub fn build_main_window(app: &adw::Application) {
 
     apps_clamp.set_child(Some(&apps_box));
     apps_scroll.set_child(Some(&apps_clamp));
-    let apps_page = view_stack.add_titled(&apps_scroll, Some("app-theming"), "App Theming");
-    apps_page.set_icon_name(Some("application-x-executable-symbolic"));
+    page_stack.add_named(&apps_scroll, Some("app-theming"));
 
-    let bottom_bar = adw::ViewSwitcherBar::builder()
-        .stack(&view_stack)
-        .reveal(false)
+    // =========================================================================
+    // PAGE 5: SETTINGS (DEDICATED LIBADWAITA PREFERENCES PAGE)
+    // =========================================================================
+    let settings_scroll = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vexpand(true)
         .build();
-    toolbar_view.set_content(Some(&view_stack));
-    toolbar_view.add_bottom_bar(&bottom_bar);
+    let settings_clamp = adw::Clamp::builder()
+        .maximum_size(820)
+        .margin_top(22)
+        .margin_bottom(32)
+        .margin_start(22)
+        .margin_end(22)
+        .build();
+    let settings_box = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(22)
+        .build();
 
-    toast_overlay.set_child(Some(&toolbar_view));
+    // Group 1: Automation
+    let auto_group = adw::PreferencesGroup::builder()
+        .title("Wallpaper Automation")
+        .description(format!(
+            "Detected environment: {} — event-driven monitoring uses 0% idle CPU",
+            de.display_label()
+        ))
+        .build();
+
+    let auto_watch_row = adw::SwitchRow::builder()
+        .title("Auto-Switch on Wallpaper Change")
+        .subtitle("Automatically match and apply the closest theme while Kroma is open")
+        .active(state.borrow().config.auto_watch)
+        .build();
+    let brightness_row = adw::SwitchRow::builder()
+        .title("Auto Dark / Light from Wallpaper Luminance")
+        .subtitle("When mode is Auto, pick Dark or Light based on the wallpaper's brightness")
+        .active(state.borrow().config.detect_mode_from_wallpaper)
+        .build();
+    let daemon_row = adw::SwitchRow::builder()
+        .title("Background Watcher Daemon (systemd)")
+        .subtitle("Keep kroma-watcher.service running automatically in the background")
+        .active(is_watcher_service_enabled())
+        .build();
+
+    auto_group.add(&auto_watch_row);
+    auto_group.add(&brightness_row);
+    auto_group.add(&daemon_row);
+    settings_box.append(&auto_group);
+
+    // Group 2: Desktop & Integrations
+    let desktop_group = adw::PreferencesGroup::builder()
+        .title("Desktop Integration & APIs")
+        .description("Customize native desktop hooks and optional Wallhaven credentials")
+        .build();
+
+    let gnome_accent_row = adw::SwitchRow::builder()
+        .title("Sync Native GNOME Accent Color")
+        .subtitle("Map the active primary color to GNOME's system accent-color")
+        .active(state.borrow().config.apply_gnome_accent)
+        .build();
+    let shell_subtitle = if is_user_theme_extension_installed() {
+        "Apply Kroma to top bar, Quick Settings, calendar, dash & overview (User Themes detected)"
+    } else {
+        "Write ~/.local/share/themes/Kroma/gnome-shell/gnome-shell.css (enable GNOME 'User Themes' extension to activate)"
+    };
+    let gnome_shell_row = adw::SwitchRow::builder()
+        .title("GNOME Shell Theme (Kroma)")
+        .subtitle(shell_subtitle)
+        .active(state.borrow().config.apply_gnome_shell)
+        .build();
+    let wh_apikey_row = adw::PasswordEntryRow::builder()
+        .title("Wallhaven API Key (Optional)")
+        .text(
+            state
+                .borrow()
+                .config
+                .wallhaven_api_key
+                .as_deref()
+                .unwrap_or(""),
+        )
+        .build();
+
+    if de.is_gnome_family() {
+        desktop_group.add(&gnome_accent_row);
+        desktop_group.add(&gnome_shell_row);
+    }
+    desktop_group.add(&wh_apikey_row);
+    settings_box.append(&desktop_group);
+
+    // Group 3: Updates & Maintenance
+    let maint_group = adw::PreferencesGroup::builder()
+        .title("Updates & Maintenance")
+        .description(format!(
+            "Kroma v{CURRENT_VERSION} ({})",
+            if updater::is_running_appimage() {
+                "AppImage"
+            } else {
+                "Native Linux Binary"
+            }
+        ))
+        .build();
+
+    let settings_update_btn = gtk::Button::builder()
+        .label("Check")
+        .valign(gtk::Align::Center)
+        .css_classes(["pill"])
+        .build();
+    let settings_update_row = adw::ActionRow::builder()
+        .title("Software Updates")
+        .subtitle("Check GitHub Releases and update Kroma directly in place")
+        .build();
+    settings_update_row.add_prefix(&gtk::Image::from_icon_name("software-update-available-symbolic"));
+    settings_update_row.add_suffix(&settings_update_btn);
+
+    let settings_launcher_btn = gtk::Button::builder()
+        .label("Install")
+        .valign(gtk::Align::Center)
+        .css_classes(["pill"])
+        .build();
+    let settings_launcher_row = adw::ActionRow::builder()
+        .title("Application Launcher (.desktop)")
+        .subtitle("Create or refresh ~/.local/share/applications/dev.kroma.ThemeSwitcher.desktop & icons")
+        .build();
+    settings_launcher_row.add_prefix(&gtk::Image::from_icon_name("application-x-executable-symbolic"));
+    settings_launcher_row.add_suffix(&settings_launcher_btn);
+
+    let settings_reset_btn = gtk::Button::builder()
+        .label("Reset")
+        .valign(gtk::Align::Center)
+        .css_classes(["destructive-action", "pill"])
+        .build();
+    let settings_reset_row = adw::ActionRow::builder()
+        .title("Reset Desktop Theme")
+        .subtitle("Remove Kroma GTK/Shell CSS overrides and restore system defaults")
+        .build();
+    settings_reset_row.add_prefix(&gtk::Image::from_icon_name("edit-undo-symbolic"));
+    settings_reset_row.add_suffix(&settings_reset_btn);
+
+    maint_group.add(&settings_update_row);
+    maint_group.add(&settings_launcher_row);
+    maint_group.add(&settings_reset_row);
+    settings_box.append(&maint_group);
+
+    settings_clamp.set_child(Some(&settings_box));
+    settings_scroll.set_child(Some(&settings_clamp));
+    page_stack.add_named(&settings_scroll, Some("settings"));
+
+    content_toolbar.set_content(Some(&page_stack));
+    let content_page = adw::NavigationPage::builder()
+        .title("Studio")
+        .child(&content_toolbar)
+        .build();
+    split_view.set_content(Some(&content_page));
+
+    toast_overlay.set_child(Some(&split_view));
     window.set_content(Some(&toast_overlay));
 
     let ui = Rc::new(UiRefs {
         window: window.clone(),
         toast_overlay,
-        view_stack,
+        split_view,
+        page_stack,
+        content_title,
+        nav_list,
+        nav_themes_badge,
+        nav_apps_badge,
+        dock_theme_label,
+        dock_meta_label,
+        dock_strip_box,
         wallpaper_picture,
+        wallpaper_mood_pill,
         wallpaper_name_label,
         wallpaper_meta_label,
         swatch_box,
@@ -1253,9 +1562,12 @@ pub fn build_main_window(app: &adw::Application) {
         apply_best_btn,
         apply_adaptive_btn,
         scheme_desc_label,
-        scheme_preview_box,
+        scheme_flow_box,
         active_summary_title,
         active_summary_subtitle,
+        active_swatches_box,
+        apps_status_title,
+        apps_status_subtitle,
         wh_scroll,
         wh_search_entry,
         wh_spinner,
@@ -1272,18 +1584,18 @@ pub fn build_main_window(app: &adw::Application) {
         btn_official,
         btn_community,
         btn_custom,
+        tpl_list_box,
         tpl_summary_label,
         tpl_count_label,
-        tpl_list_box,
         tpl_btn_all,
         tpl_btn_official,
         tpl_btn_community,
         tpl_btn_enabled,
         cat_dropdown,
-        cat_keys: RefCell::new(vec!["all".to_string()]),
+        cat_keys: Rc::new(RefCell::new(vec!["all".to_string()])),
     });
 
-    // Register event-driven dispatcher (zero idle timers!)
+    // Register event-driven dispatcher on GTK main thread (zero polling!)
     {
         let state_ev = Rc::clone(&state);
         let ui_ev = Rc::clone(&ui);
@@ -1300,6 +1612,11 @@ pub fn build_main_window(app: &adw::Application) {
     {
         let st = state.borrow();
         let variant = resolve_variant(&st.config, st.wallpaper.as_ref().map(|w| w.is_dark));
+        let style_mgr = adw::StyleManager::default();
+        style_mgr.set_color_scheme(match variant {
+            ThemeVariant::Dark => adw::ColorScheme::ForceDark,
+            ThemeVariant::Light => adw::ColorScheme::ForceLight,
+        });
         if let Some(active) = st.config.active_theme.as_deref() {
             if let Some(p) = resolve_active_palette(&st, active) {
                 update_live_preview_css(&st.live_theme_provider, &p, variant);
@@ -1307,43 +1624,32 @@ pub fn build_main_window(app: &adw::Application) {
         }
     }
 
-    // Only populate the initially visible Overview tab on startup (lazy-loads Themes & App Theming!)
-    refresh_overview_and_counts(&state, &ui);
+    // Populate initial Studio view & sidebar badges (Themes & App Theming remain lazy!)
+    refresh_studio_and_badges(&state, &ui);
 
     // =========================================================================
-    // TAB VISIBILITY HANDLER (LAZY LOADING FOR LOW RAM & INSTANT STARTUP)
+    // SIDEBAR NAVIGATION & COLLAPSE TOGGLE
     // =========================================================================
+    {
+        let ui_c = Rc::clone(&ui);
+        sidebar_toggle_btn.connect_clicked(move |_| {
+            let show_content = !ui_c.split_view.shows_content();
+            ui_c.split_view.set_show_content(show_content);
+        });
+    }
     {
         let state_c = Rc::clone(&state);
         let ui_c = Rc::clone(&ui);
-        ui.view_stack.connect_visible_child_name_notify(move |vs| {
-            match vs.visible_child_name().as_deref() {
-                Some("wallhaven") => {
-                    let should_load = {
-                        let st = state_c.borrow();
-                        !st.wh_loaded_once && !st.wh_fetching
-                    };
-                    if should_load {
-                        trigger_wallhaven_fetch(&state_c, &ui_c);
-                    }
-                }
-                Some("themes") => {
-                    if state_c.borrow().themes_dirty {
-                        rebuild_theme_grid(&state_c, &ui_c);
-                    }
-                }
-                Some("app-theming") => {
-                    ensure_templates_tab_initialized(&state_c, &ui_c);
-                    if state_c.borrow().templates_dirty {
-                        rebuild_template_list(&state_c, &ui_c);
-                    }
-                }
-                _ => {}
-            }
+        ui.nav_list.connect_row_selected(move |_, row_opt| {
+            let Some(row) = row_opt else {
+                return;
+            };
+            let page_id = row.widget_name().to_string();
+            navigate_to_page(&state_c, &ui_c, &page_id);
         });
     }
 
-    // Quick-jump buttons & current wallpaper preview
+    // Quick-jump buttons on Studio
     {
         let state_c = Rc::clone(&state);
         let ui_c = Rc::clone(&ui);
@@ -1351,60 +1657,203 @@ pub fn build_main_window(app: &adw::Application) {
             open_local_wallpaper_preview(&state_c, &ui_c);
         });
     }
-    {
+    for (btn, target) in [
+        (&jump_themes_btn, "themes"),
+        (&jump_apps_btn, "app-theming"),
+        (&jump_wh_btn, "wallhaven"),
+        (&jump_settings_btn, "settings"),
+    ] {
+        let state_c = Rc::clone(&state);
         let ui_c = Rc::clone(&ui);
-        jump_themes_btn.connect_clicked(move |_| {
-            ui_c.view_stack.set_visible_child_name("themes");
-        });
-    }
-    {
-        let ui_c = Rc::clone(&ui);
-        jump_apps_btn.connect_clicked(move |_| {
-            ui_c.view_stack.set_visible_child_name("app-theming");
-        });
-    }
-    {
-        let ui_c = Rc::clone(&ui);
-        jump_wh_btn.connect_clicked(move |_| {
-            ui_c.view_stack.set_visible_child_name("wallhaven");
+        let target_str = target.to_string();
+        btn.connect_clicked(move |_| {
+            select_nav_page(&state_c, &ui_c, &target_str);
         });
     }
 
-    // Scheme Type Dropdown
+    // =========================================================================
+    // MODE SEGMENTED SWITCHER (AUTO / DARK / LIGHT)
+    // =========================================================================
+    for (btn, mode) in [
+        (&mode_auto_btn, AppearanceMode::Auto),
+        (&mode_dark_btn, AppearanceMode::Dark),
+        (&mode_light_btn, AppearanceMode::Light),
+    ] {
+        let state_c = Rc::clone(&state);
+        let ui_c = Rc::clone(&ui);
+        btn.connect_toggled(move |b| {
+            if !b.is_active() {
+                return;
+            }
+            let active_pal = {
+                let mut st = state_c.borrow_mut();
+                if st.config.appearance_mode == mode {
+                    return;
+                }
+                st.config.appearance_mode = mode;
+                st.themes_dirty = true;
+                let _ = st.config.save();
+                st.config
+                    .active_theme
+                    .as_deref()
+                    .and_then(|n| resolve_active_palette(&st, n))
+            };
+            if let Some(pal) = active_pal {
+                apply_async(&state_c, &ui_c, &pal, None);
+            } else {
+                refresh_visible(&state_c, &ui_c);
+            }
+        });
+    }
+
+    // =========================================================================
+    // HEADER & STUDIO PRIMARY ACTIONS
+    // =========================================================================
     {
         let state_c = Rc::clone(&state);
         let ui_c = Rc::clone(&ui);
-        scheme_dropdown.connect_selected_notify(move |dd| {
-            let scheme = SchemeType::from_index(dd.selected());
-            let (should_reapply, new_dyn) = {
+        sync_btn.connect_clicked(move |_| {
+            reload_wallpaper_and_apply_best(&state_c, &ui_c);
+        });
+    }
+    {
+        let state_c = Rc::clone(&state);
+        let ui_c = Rc::clone(&ui);
+        ui.apply_best_btn.connect_clicked(move |_| {
+            apply_best_match(&state_c, &ui_c);
+        });
+    }
+    {
+        let state_c = Rc::clone(&state);
+        let ui_c = Rc::clone(&ui);
+        ui.apply_adaptive_btn.connect_clicked(move |_| {
+            let dyn_pal = {
                 let mut st = state_c.borrow_mut();
-                st.config.scheme_type = scheme;
-                let _ = st.config.save();
-                let new_dyn = st
+                let p = st
                     .wallpaper
                     .as_ref()
-                    .map(|w| generate_wallpaper_palette(w, scheme));
-                st.dynamic_palette = new_dyn.clone();
-                let is_adaptive_active = st
-                    .config
-                    .active_theme
-                    .as_deref()
-                    .map(|n| n.starts_with("Wallpaper"))
-                    .unwrap_or(false);
-                (is_adaptive_active, new_dyn)
+                    .map(|w| generate_wallpaper_palette(w, st.config.scheme_type));
+                st.dynamic_palette = p.clone();
+                p
             };
-            ui_c.scheme_desc_label.set_label(scheme.description());
-            if should_reapply {
-                if let Some(pal) = new_dyn {
-                    apply_async(&state_c, &ui_c, &pal, None);
-                    return;
-                }
+            if let Some(pal) = dyn_pal {
+                apply_async(&state_c, &ui_c, &pal, None);
             }
-            refresh_hero(&state_c, &ui_c);
+        });
+    }
+    {
+        let state_c = Rc::clone(&state);
+        let ui_c = Rc::clone(&ui);
+        pick_wp_btn.connect_clicked(move |_| {
+            let filter = gtk::FileFilter::new();
+            filter.set_name(Some("Images (PNG, JPG, WebP, JXL)"));
+            for pat in ["*.png", "*.jpg", "*.jpeg", "*.webp", "*.jxl", "*.bmp"] {
+                filter.add_pattern(pat);
+            }
+            let filters = gtk::gio::ListStore::new::<gtk::FileFilter>();
+            filters.append(&filter);
+
+            let dialog = gtk::FileDialog::builder()
+                .title("Select Wallpaper")
+                .filters(&filters)
+                .build();
+
+            let state_cb = Rc::clone(&state_c);
+            let ui_cb = Rc::clone(&ui_c);
+            dialog.open(Some(&ui_c.window), gtk::gio::Cancellable::NONE, move |res| {
+                if let Ok(file) = res {
+                    if let Some(path) = file.path() {
+                        match set_desktop_wallpaper(&path) {
+                            Ok(_) => reload_wallpaper_and_apply_best(&state_cb, &ui_cb),
+                            Err(e) => show_toast(&ui_cb, &format!("Failed to set wallpaper: {e}")),
+                        }
+                    }
+                }
+            });
         });
     }
 
-    // Overview Switches & API Key
+    // Sync community palettes
+    for btn in [&sync_api_btn, &themes_sync_api_btn] {
+        let ui_c = Rc::clone(&ui);
+        let pop = menu_popover.clone();
+        let b1 = sync_api_btn.clone();
+        let b2 = themes_sync_api_btn.clone();
+        btn.connect_clicked(move |_| {
+            pop.popdown();
+            b1.set_sensitive(false);
+            b2.set_sensitive(false);
+            show_toast(&ui_c, "Syncing community palettes from api.noctalia.dev…");
+
+            std::thread::spawn(move || {
+                let res = sync_community_palettes(false).map_err(|e| e.to_string());
+                post_ui_event(UiEvent::PalettesSynced(res));
+            });
+        });
+    }
+
+    // Check for Updates (header button + menu + Settings row)
+    for btn in [&update_header_btn, &check_update_menu_btn, &settings_update_btn] {
+        let state_c = Rc::clone(&state);
+        let ui_c = Rc::clone(&ui);
+        let pop = menu_popover.clone();
+        btn.connect_clicked(move |_| {
+            pop.popdown();
+            {
+                let mut st = state_c.borrow_mut();
+                if st.update_checking {
+                    return;
+                }
+                st.update_checking = true;
+            }
+            show_toast(&ui_c, "Checking GitHub Releases for updates…");
+            std::thread::spawn(move || {
+                let res = updater::check_for_update().map_err(|e| e.to_string());
+                post_ui_event(UiEvent::UpdateChecked(res));
+            });
+        });
+    }
+
+    // Install .desktop launcher (menu + Settings row)
+    for btn in [&install_desktop_btn, &settings_launcher_btn] {
+        let ui_c = Rc::clone(&ui);
+        let pop = menu_popover.clone();
+        btn.connect_clicked(move |_| {
+            pop.popdown();
+            match install_desktop_integration() {
+                Ok(path) => show_toast(&ui_c, &format!("Installed launcher at {}", path.display())),
+                Err(e) => show_toast(&ui_c, &format!("Failed to install launcher: {e}")),
+            }
+        });
+    }
+
+    // Reset desktop theme (menu + Settings row)
+    for btn in [&reset_btn, &settings_reset_btn] {
+        let state_c = Rc::clone(&state);
+        let ui_c = Rc::clone(&ui);
+        let pop = menu_popover.clone();
+        btn.connect_clicked(move |_| {
+            pop.popdown();
+            match reset_gnome_theme() {
+                Ok(()) => {
+                    {
+                        let mut st = state_c.borrow_mut();
+                        st.config.active_theme = None;
+                        st.themes_dirty = true;
+                        let _ = st.config.save();
+                        st.live_theme_provider.load_from_string("");
+                    }
+                    refresh_visible(&state_c, &ui_c);
+                    show_toast(&ui_c, "Restored default desktop theme");
+                }
+                Err(e) => show_toast(&ui_c, &format!("Reset failed: {e}")),
+            }
+        });
+    }
+
+    // =========================================================================
+    // SETTINGS HANDLERS
+    // =========================================================================
     {
         let state_c = Rc::clone(&state);
         auto_watch_row.connect_active_notify(move |row| {
@@ -1472,6 +1921,7 @@ pub fn build_main_window(app: &adw::Application) {
                 disable_gnome_shell_theme();
                 show_toast(&ui_c, "GNOME Shell theme reset to default");
             }
+            refresh_studio_and_badges(&state_c, &ui_c);
         });
     }
     {
@@ -1486,7 +1936,9 @@ pub fn build_main_window(app: &adw::Application) {
         });
     }
 
-    // --- Wallhaven Handlers ---
+    // =========================================================================
+    // WALLHAVEN HANDLERS
+    // =========================================================================
     {
         let state_c = Rc::clone(&state);
         let ui_c = Rc::clone(&ui);
@@ -1514,6 +1966,7 @@ pub fn build_main_window(app: &adw::Application) {
     {
         let state_c = Rc::clone(&state);
         let ui_c = Rc::clone(&ui);
+        let sort_dd_c = wh_sort_dd.clone();
         wh_random_btn.connect_clicked(move |_| {
             {
                 let mut st = state_c.borrow_mut();
@@ -1521,6 +1974,7 @@ pub fn build_main_window(app: &adw::Application) {
                 st.wh_query.sorting = "random".to_string();
                 st.wh_query.page = 1;
             }
+            sort_dd_c.set_selected(4);
             trigger_wallhaven_fetch(&state_c, &ui_c);
         });
     }
@@ -1528,39 +1982,43 @@ pub fn build_main_window(app: &adw::Application) {
         let state_c = Rc::clone(&state);
         let ui_c = Rc::clone(&ui);
         wh_sort_dd.connect_selected_notify(move |dd| {
-            let sorting = match dd.selected() {
+            let s = match dd.selected() {
+                0 => "toplist",
                 1 => "favorites",
                 2 => "views",
                 3 => "date_added",
                 4 => "random",
-                5 => "relevance",
-                _ => "toplist",
+                _ => "relevance",
             };
             {
                 let mut st = state_c.borrow_mut();
-                st.wh_query.sorting = sorting.to_string();
+                st.wh_query.sorting = s.to_string();
                 st.wh_query.page = 1;
             }
-            trigger_wallhaven_fetch(&state_c, &ui_c);
+            if state_c.borrow().wh_loaded_once {
+                trigger_wallhaven_fetch(&state_c, &ui_c);
+            }
         });
     }
     {
         let state_c = Rc::clone(&state);
         let ui_c = Rc::clone(&ui);
         wh_cat_dd.connect_selected_notify(move |dd| {
-            let cats = match dd.selected() {
+            let cat = match dd.selected() {
+                0 => "110",
                 1 => "100",
                 2 => "010",
                 3 => "111",
-                4 => "001",
-                _ => "110",
+                _ => "001",
             };
             {
                 let mut st = state_c.borrow_mut();
-                st.wh_query.categories = cats.to_string();
+                st.wh_query.categories = cat.to_string();
                 st.wh_query.page = 1;
             }
-            trigger_wallhaven_fetch(&state_c, &ui_c);
+            if state_c.borrow().wh_loaded_once {
+                trigger_wallhaven_fetch(&state_c, &ui_c);
+            }
         });
     }
     {
@@ -1578,26 +2036,7 @@ pub fn build_main_window(app: &adw::Application) {
                 st.wh_query.atleast = res;
                 st.wh_query.page = 1;
             }
-            trigger_wallhaven_fetch(&state_c, &ui_c);
-        });
-    }
-    {
-        let state_c = Rc::clone(&state);
-        let ui_c = Rc::clone(&ui);
-        wh_range_dd.connect_selected_notify(move |dd| {
-            let range = match dd.selected() {
-                1 => "1w",
-                2 => "3M",
-                3 => "1y",
-                4 => "3d",
-                _ => "1M",
-            };
-            {
-                let mut st = state_c.borrow_mut();
-                st.wh_query.top_range = range.to_string();
-                st.wh_query.page = 1;
-            }
-            if state_c.borrow().wh_query.sorting == "toplist" {
+            if state_c.borrow().wh_loaded_once {
                 trigger_wallhaven_fetch(&state_c, &ui_c);
             }
         });
@@ -1605,13 +2044,36 @@ pub fn build_main_window(app: &adw::Application) {
     {
         let state_c = Rc::clone(&state);
         let ui_c = Rc::clone(&ui);
-        wh_color_toggle.connect_toggled(move |btn| {
+        wh_range_dd.connect_selected_notify(move |dd| {
+            let rng = match dd.selected() {
+                0 => "1M",
+                1 => "1w",
+                2 => "3M",
+                3 => "1y",
+                _ => "3d",
+            };
             {
                 let mut st = state_c.borrow_mut();
-                st.wh_filter_by_theme_color = btn.is_active();
+                st.wh_query.top_range = rng.to_string();
                 st.wh_query.page = 1;
             }
-            trigger_wallhaven_fetch(&state_c, &ui_c);
+            if state_c.borrow().wh_loaded_once {
+                trigger_wallhaven_fetch(&state_c, &ui_c);
+            }
+        });
+    }
+    {
+        let state_c = Rc::clone(&state);
+        let ui_c = Rc::clone(&ui);
+        wh_color_toggle.connect_toggled(move |tb| {
+            {
+                let mut st = state_c.borrow_mut();
+                st.wh_filter_by_theme_color = tb.is_active();
+                st.wh_query.page = 1;
+            }
+            if state_c.borrow().wh_loaded_once {
+                trigger_wallhaven_fetch(&state_c, &ui_c);
+            }
         });
     }
     for prev_btn in [&ui.wh_prev_btn, &ui.wh_bottom_prev_btn] {
@@ -1643,7 +2105,9 @@ pub fn build_main_window(app: &adw::Application) {
         });
     }
 
-    // --- Theme Section Handlers ---
+    // =========================================================================
+    // THEMES HANDLERS
+    // =========================================================================
     for (btn, filter) in [
         (&ui.btn_all, SourceFilter::All),
         (&ui.btn_official, SourceFilter::Official),
@@ -1657,13 +2121,10 @@ pub fn build_main_window(app: &adw::Application) {
                 {
                     let mut st = state_c.borrow_mut();
                     st.config.source_filter = filter;
-                    st.themes_dirty = true;
                     let _ = st.config.save();
                 }
+                rebuild_theme_grid(&state_c, &ui_c);
                 refresh_hero(&state_c, &ui_c);
-                if ui_c.view_stack.visible_child_name().as_deref() == Some("themes") {
-                    rebuild_theme_grid(&state_c, &ui_c);
-                }
             }
         });
     }
@@ -1679,177 +2140,17 @@ pub fn build_main_window(app: &adw::Application) {
         let state_c = Rc::clone(&state);
         let ui_c = Rc::clone(&ui);
         sort_dropdown.connect_selected_notify(move |dd| {
-            state_c.borrow_mut().sort_order = if dd.selected() == 0 {
-                SortOrder::BestMatch
-            } else {
-                SortOrder::Alphabetical
+            state_c.borrow_mut().sort_order = match dd.selected() {
+                0 => SortOrder::BestMatch,
+                _ => SortOrder::Alphabetical,
             };
             rebuild_theme_grid(&state_c, &ui_c);
         });
     }
 
-    // Appearance mode dropdown
-    {
-        let state_c = Rc::clone(&state);
-        let ui_c = Rc::clone(&ui);
-        mode_dropdown.connect_selected_notify(move |dd| {
-            let mode = match dd.selected() {
-                1 => AppearanceMode::Dark,
-                2 => AppearanceMode::Light,
-                _ => AppearanceMode::Auto,
-            };
-            let active_name = {
-                let mut st = state_c.borrow_mut();
-                st.config.appearance_mode = mode;
-                st.themes_dirty = true;
-                let _ = st.config.save();
-                st.config.active_theme.clone()
-            };
-            if let Some(name) = active_name {
-                if let Some(pal) = resolve_active_palette(&state_c.borrow(), &name) {
-                    apply_async(&state_c, &ui_c, &pal, None);
-                    return;
-                }
-            }
-            refresh_visible(&state_c, &ui_c);
-        });
-    }
-
-    // Match Wallpaper buttons
-    for btn in [&sync_btn, &ui.apply_best_btn] {
-        let state_c = Rc::clone(&state);
-        let ui_c = Rc::clone(&ui);
-        btn.connect_clicked(move |_| {
-            reload_wallpaper_and_apply_best(&state_c, &ui_c);
-        });
-    }
-
-    // Adaptive Scheme button
-    {
-        let state_c = Rc::clone(&state);
-        let ui_c = Rc::clone(&ui);
-        ui.apply_adaptive_btn.connect_clicked(move |_| {
-            let dyn_pal = state_c.borrow().dynamic_palette.clone();
-            if let Some(pal) = dyn_pal {
-                apply_async(&state_c, &ui_c, &pal, None);
-            } else {
-                show_toast(&ui_c, "No wallpaper loaded to generate adaptive palette");
-            }
-        });
-    }
-
-    // Pick local GNOME wallpaper
-    {
-        let state_c = Rc::clone(&state);
-        let ui_c = Rc::clone(&ui);
-        pick_wp_btn.connect_clicked(move |_| {
-            let filter = gtk::FileFilter::new();
-            filter.set_name(Some("Wallpaper Images"));
-            for pat in ["*.png", "*.jpg", "*.jpeg", "*.webp", "*.jxl", "*.bmp"] {
-                filter.add_pattern(pat);
-            }
-            let filters = gtk::gio::ListStore::new::<gtk::FileFilter>();
-            filters.append(&filter);
-
-            let dialog = gtk::FileDialog::builder()
-                .title("Select Wallpaper")
-                .filters(&filters)
-                .build();
-
-            let state_cb = Rc::clone(&state_c);
-            let ui_cb = Rc::clone(&ui_c);
-            dialog.open(Some(&ui_c.window), gtk::gio::Cancellable::NONE, move |res| {
-                if let Ok(file) = res {
-                    if let Some(path) = file.path() {
-                        match set_desktop_wallpaper(&path) {
-                            Ok(_) => reload_wallpaper_and_apply_best(&state_cb, &ui_cb),
-                            Err(e) => show_toast(&ui_cb, &format!("Failed to set wallpaper: {e}")),
-                        }
-                    }
-                }
-            });
-        });
-    }
-
-    // Sync community palettes (event-driven, zero polling!)
-    for btn in [&sync_api_btn, &themes_sync_api_btn] {
-        let ui_c = Rc::clone(&ui);
-        let pop = menu_popover.clone();
-        let b1 = sync_api_btn.clone();
-        let b2 = themes_sync_api_btn.clone();
-        btn.connect_clicked(move |_| {
-            pop.popdown();
-            b1.set_sensitive(false);
-            b2.set_sensitive(false);
-            show_toast(&ui_c, "Syncing community palettes from api.noctalia.dev…");
-
-            std::thread::spawn(move || {
-                let res = sync_community_palettes(false).map_err(|e| e.to_string());
-                post_ui_event(UiEvent::PalettesSynced(res));
-            });
-        });
-    }
-
-    // Check for Updates (header bar button + menu item)
-    for btn in [&update_header_btn, &check_update_menu_btn] {
-        let state_c = Rc::clone(&state);
-        let ui_c = Rc::clone(&ui);
-        let pop = menu_popover.clone();
-        btn.connect_clicked(move |_| {
-            pop.popdown();
-            {
-                let mut st = state_c.borrow_mut();
-                if st.update_checking {
-                    return;
-                }
-                st.update_checking = true;
-            }
-            show_toast(&ui_c, "Checking GitHub Releases for updates…");
-            std::thread::spawn(move || {
-                let res = updater::check_for_update().map_err(|e| e.to_string());
-                post_ui_event(UiEvent::UpdateChecked(res));
-            });
-        });
-    }
-
-    // Install .desktop entry
-    {
-        let ui_c = Rc::clone(&ui);
-        let pop = menu_popover.clone();
-        install_desktop_btn.connect_clicked(move |_| {
-            pop.popdown();
-            match install_desktop_integration() {
-                Ok(path) => show_toast(&ui_c, &format!("Installed launcher at {}", path.display())),
-                Err(e) => show_toast(&ui_c, &format!("Failed to install launcher: {e}")),
-            }
-        });
-    }
-
-    // Reset GNOME theme
-    {
-        let state_c = Rc::clone(&state);
-        let ui_c = Rc::clone(&ui);
-        let pop = menu_popover.clone();
-        reset_btn.connect_clicked(move |_| {
-            pop.popdown();
-            match reset_gnome_theme() {
-                Ok(()) => {
-                    {
-                        let mut st = state_c.borrow_mut();
-                        st.config.active_theme = None;
-                        st.themes_dirty = true;
-                        let _ = st.config.save();
-                        st.live_theme_provider.load_from_string("");
-                    }
-                    refresh_visible(&state_c, &ui_c);
-                    show_toast(&ui_c, "Restored default GNOME / Adwaita theme");
-                }
-                Err(e) => show_toast(&ui_c, &format!("Reset failed: {e}")),
-            }
-        });
-    }
-
-    // --- App Theming Handlers ---
+    // =========================================================================
+    // APP THEMING HANDLERS
+    // =========================================================================
     {
         let state_c = Rc::clone(&state);
         run_hooks_switch.connect_state_set(move |_, active| {
@@ -1871,7 +2172,7 @@ pub fn build_main_window(app: &adw::Application) {
             if let Some(p) = pal {
                 apply_async(&state_c, &ui_c, &p, None);
             } else {
-                show_toast(&ui_c, "Select a theme first to apply application templates");
+                show_toast(&ui_c, "Select or match a theme first");
             }
         });
     }
@@ -1902,17 +2203,18 @@ pub fn build_main_window(app: &adw::Application) {
         let state_c = Rc::clone(&state);
         let ui_c = Rc::clone(&ui);
         ui.cat_dropdown.connect_selected_notify(move |dd| {
+            if !state_c.borrow().templates_initialized {
+                return;
+            }
             let idx = dd.selected() as usize;
-            let cat = ui_c
+            let key = ui_c
                 .cat_keys
                 .borrow()
                 .get(idx)
                 .cloned()
-                .unwrap_or_else(|| "all".into());
-            state_c.borrow_mut().tpl_category_filter = cat;
-            if state_c.borrow().templates_initialized {
-                rebuild_template_list(&state_c, &ui_c);
-            }
+                .unwrap_or_else(|| "all".to_string());
+            state_c.borrow_mut().tpl_category_filter = key;
+            rebuild_template_list(&state_c, &ui_c);
         });
     }
     {
@@ -1924,13 +2226,12 @@ pub fn build_main_window(app: &adw::Application) {
         });
     }
 
-    // Event-driven wallpaper watcher (0.00% idle CPU, 0ms latency!)
-    let watcher = BackgroundWatcher::spawn(|new_path| {
-        post_ui_event(UiEvent::WallpaperChanged(new_path));
+    // Event-driven wallpaper watcher (0% idle CPU)
+    let watcher = BackgroundWatcher::spawn(move |new_wp| {
+        post_ui_event(UiEvent::WallpaperChanged(new_wp));
     });
     state.borrow_mut()._watcher = Some(watcher);
 
-    // Clear thread-local dispatcher when window closes so all Rcs drop cleanly
     window.connect_close_request(|_| {
         UI_DISPATCH.with(|slot| *slot.borrow_mut() = None);
         glib::Propagation::Proceed
@@ -1938,6 +2239,61 @@ pub fn build_main_window(app: &adw::Application) {
 
     window.present();
 }
+
+// ============================================================================
+// NAVIGATION HELPERS
+// ============================================================================
+
+fn select_nav_page(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>, page_id: &str) {
+    for (idx, &(id, _, _, _)) in NAV_PAGES.iter().enumerate() {
+        if id == page_id {
+            if let Some(row) = ui.nav_list.row_at_index(idx as i32) {
+                ui.nav_list.select_row(Some(&row));
+            }
+            navigate_to_page(state, ui, page_id);
+            return;
+        }
+    }
+}
+
+fn navigate_to_page(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>, page_id: &str) {
+    ui.page_stack.set_visible_child_name(page_id);
+    if let Some(&(_, title, subtitle, _)) = NAV_PAGES.iter().find(|&&(id, _, _, _)| id == page_id) {
+        ui.content_title.set_title(title);
+        ui.content_title.set_subtitle(subtitle);
+    }
+    if ui.split_view.is_collapsed() {
+        ui.split_view.set_show_content(true);
+    }
+
+    match page_id {
+        "wallhaven" => {
+            let should_load = {
+                let st = state.borrow();
+                !st.wh_loaded_once && !st.wh_fetching
+            };
+            if should_load {
+                trigger_wallhaven_fetch(state, ui);
+            }
+        }
+        "themes" => {
+            if state.borrow().themes_dirty {
+                rebuild_theme_grid(state, ui);
+            }
+        }
+        "app-theming" => {
+            ensure_templates_tab_initialized(state, ui);
+            if state.borrow().templates_dirty {
+                rebuild_template_list(state, ui);
+            }
+        }
+        _ => {}
+    }
+}
+
+// ============================================================================
+// EVENT BUS HANDLER
+// ============================================================================
 
 fn handle_ui_event(
     state: &Rc<RefCell<AppState>>,
@@ -1973,17 +2329,14 @@ fn handle_ui_event(
                 let extra_tpl = if summary.templates_applied.is_empty() {
                     String::new()
                 } else {
-                    format!(" · +{} app templates", summary.templates_applied.len())
+                    format!(" · +{} apps", summary.templates_applied.len())
                 };
                 let msg = match score {
                     Some(sc) => format!(
-                        "Applied '{}' ({mode_str}, {sc:.0}% match · accent: {}{extra_tpl})",
-                        summary.theme_name, summary.gnome_accent
+                        "Applied '{}' ({mode_str}, {sc:.0}% match{extra_tpl})",
+                        summary.theme_name
                     ),
-                    None => format!(
-                        "Applied '{}' ({mode_str} · accent: {}{extra_tpl})",
-                        summary.theme_name, summary.gnome_accent
-                    ),
+                    None => format!("Applied '{}' ({mode_str}{extra_tpl})", summary.theme_name),
                 };
                 show_toast(ui, &msg);
             }
@@ -1994,8 +2347,8 @@ fn handle_ui_event(
             theme_name,
             result,
         } => match result {
-            Ok(()) => show_toast(ui, &format!("Enabled & applied '{name}' ({theme_name})")),
-            Err(e) => show_toast(ui, &format!("Enabled '{name}', apply warning: {e}")),
+            Ok(()) => show_toast(ui, &format!("Applied '{name}' ({theme_name})")),
+            Err(e) => show_toast(ui, &format!("Enabled '{name}', warning: {e}")),
         },
         UiEvent::PalettesSynced(res) => {
             sync_btn_1.set_sensitive(true);
@@ -2011,7 +2364,7 @@ fn handle_ui_event(
                     show_toast(
                         ui,
                         &format!(
-                            "Noctalia API synced ({} in catalog, {} newly downloaded)",
+                            "Synced Noctalia catalog ({} total, {} updated)",
                             report.catalog_total, report.downloaded_new
                         ),
                     );
@@ -2123,18 +2476,14 @@ fn handle_ui_event(
                         *dlg.updated_path.borrow_mut() = Some(done.target_path.clone());
                         dlg.restart_btn.set_visible(true);
                     }
-                    show_toast(
-                        ui,
-                        &format!("Updated Kroma to {}!", done.installed_version),
-                    );
+                    show_toast(ui, &format!("Updated Kroma to {}!", done.installed_version));
                 }
                 Err(e) => {
                     if let Some(dlg) = st.update_dialog.as_ref() {
                         dlg.spinner.stop();
                         dlg.spinner.set_visible(false);
                         dlg.action_btn.set_sensitive(true);
-                        dlg.status_label
-                            .set_label(&format!("Update failed: {e}"));
+                        dlg.status_label.set_label(&format!("Update failed: {e}"));
                     }
                     show_toast(ui, &format!("Update failed: {e}"));
                 }
@@ -2143,67 +2492,410 @@ fn handle_ui_event(
     }
 }
 
-fn ensure_templates_tab_initialized(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>) {
-    if state.borrow().templates_initialized {
-        return;
-    }
-    let reg = TemplateRegistry::global();
-    let installed = detect_installed_template_ids(reg);
+// ============================================================================
+// STUDIO REFRESH (HERO + LIVE 10-SCHEME GALLERY + BENTO + SIDEBAR DOCK)
+// ============================================================================
 
-    // Populate category dropdown lazily
-    let mut keys = vec!["all".to_string()];
-    let mut labels = vec!["All Categories".to_string()];
-    for c in reg.categories() {
-        let label = match c.as_str() {
-            "system" => "System",
-            "terminal" => "Terminal",
-            "editor" => "Editor",
-            "browser" => "Browser",
-            "chat" => "Chat",
-            "audio" => "Audio",
-            "launcher" => "Launcher",
-            "ai" => "AI & CLI",
-            "gaming" => "Gaming",
-            "compositor" => "Compositor",
-            _ => "Misc",
-        };
-        keys.push(c);
-        labels.push(label.to_string());
+fn refresh_visible(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>) {
+    refresh_studio_and_badges(state, ui);
+    match ui.page_stack.visible_child_name().as_deref() {
+        Some("themes") => rebuild_theme_grid(state, ui),
+        Some("app-theming") => {
+            ensure_templates_tab_initialized(state, ui);
+            rebuild_template_list(state, ui);
+        }
+        _ => {}
     }
-    let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
-    ui.cat_dropdown.set_model(Some(&gtk::StringList::new(&refs)));
-    *ui.cat_keys.borrow_mut() = keys;
-
-    {
-        let mut st = state.borrow_mut();
-        st.installed_template_ids = Some(installed);
-        st.templates_initialized = true;
-    }
-    refresh_template_counts(state, ui);
 }
+
+fn refresh_studio_and_badges(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>) {
+    refresh_theme_filter_counts(state, ui);
+    refresh_hero(state, ui);
+    rebuild_scheme_gallery(state, ui);
+    refresh_active_summary(state, ui);
+    if state.borrow().templates_initialized {
+        refresh_template_counts(state, ui);
+    }
+}
+
+fn refresh_theme_filter_counts(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>) {
+    let st = state.borrow();
+    let (official, community, custom) = st.registry.counts();
+    let total = official + community + custom;
+    ui.nav_themes_badge.set_label(&total.to_string());
+    ui.nav_apps_badge
+        .set_label(&st.config.enabled_templates.len().to_string());
+    ui.btn_all.set_label(&format!("All ({total})"));
+    ui.btn_official.set_label(&format!("Official ({official})"));
+    ui.btn_community
+        .set_label(&format!("Community ({community})"));
+    ui.btn_custom.set_label(&format!("Custom ({custom})"));
+}
+
+fn refresh_hero(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>) {
+    let st = state.borrow();
+
+    while let Some(child) = ui.swatch_box.first_child() {
+        ui.swatch_box.remove(&child);
+    }
+
+    let Some(wp) = st.wallpaper.as_ref() else {
+        ui.wallpaper_name_label
+            .set_label("No active wallpaper detected");
+        ui.wallpaper_mood_pill.set_label("No Image");
+        ui.wallpaper_meta_label
+            .set_label("Pick a local wallpaper or browse Wallhaven");
+        ui.top_match_label.set_label("");
+        ui.apply_best_btn.set_sensitive(false);
+        ui.apply_adaptive_btn.set_sensitive(false);
+        return;
+    };
+
+    ui.apply_best_btn.set_sensitive(true);
+    ui.apply_adaptive_btn.set_sensitive(true);
+
+    let preview_path = decode_to_temp_png_if_jxl(&wp.path).unwrap_or_else(|| wp.path.clone());
+    set_picture_from_path(&ui.wallpaper_picture, &preview_path);
+
+    let fname = wp
+        .path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Wallpaper");
+    ui.wallpaper_name_label.set_label(fname);
+    ui.wallpaper_mood_pill
+        .set_label(if wp.is_dark { "Dark Mood" } else { "Light Mood" });
+    ui.wallpaper_meta_label.set_label(&format!(
+        "Primary {} · Secondary {} · {}",
+        wp.primary_accent.to_hex(),
+        wp.secondary_accent.to_hex(),
+        wp.path.display()
+    ));
+
+    let mut hero_css = String::with_capacity(512);
+    for (idx, dc) in wp.dominant_colors.iter().take(6).enumerate() {
+        let hex = dc.rgb.to_hex();
+        hero_css.push_str(&format!(".kroma-wp-sw-{idx} {{ background-color: {hex}; }}\n"));
+        ui.swatch_box.append(
+            &gtk::Box::builder()
+                .css_classes(["kroma-swatch", &format!("kroma-wp-sw-{idx}")])
+                .tooltip_text(format!("{hex} ({:.0}%)", dc.weight * 100.0))
+                .build(),
+        );
+    }
+
+    let variant = resolve_variant(&st.config, Some(wp.is_dark));
+    let ranked = rank_palettes(st.registry.all(), wp, variant, st.config.source_filter);
+    if let Some(best) = ranked.first() {
+        ui.top_match_label.set_label(&format!(
+            "Closest Match: {}  ({:.0}% · {})",
+            best.palette.name,
+            best.score,
+            best.palette.source.label()
+        ));
+    } else {
+        ui.top_match_label
+            .set_label("No themes match the current source filter");
+    }
+
+    // Active palette & sidebar dock swatch CSS
+    let active_pal = st
+        .config
+        .active_theme
+        .as_deref()
+        .and_then(|n| resolve_active_palette(&st, n))
+        .or_else(|| st.dynamic_palette.clone());
+    if let Some(pal) = active_pal {
+        let r = pal.roles(variant);
+        for (i, hex) in [
+            &r.surface,
+            &r.surface_variant,
+            &r.primary,
+            &r.secondary,
+            &r.tertiary,
+        ]
+        .iter()
+        .enumerate()
+        {
+            hero_css.push_str(&format!(".kroma-act-sw-{i} {{ background-color: {hex}; }}\n"));
+        }
+    }
+
+    st.hero_swatch_provider.load_from_string(&hero_css);
+}
+
+/// Builds the interactive 10-card live Material 3 + Noctalia Dynamic Schemes Gallery on Studio.
+fn rebuild_scheme_gallery(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>) {
+    while let Some(child) = ui.scheme_flow_box.first_child() {
+        ui.scheme_flow_box.remove(&child);
+    }
+
+    let (wp_opt, selected_scheme, variant) = {
+        let st = state.borrow();
+        let variant = resolve_variant(&st.config, st.wallpaper.as_ref().map(|w| w.is_dark));
+        (st.wallpaper.clone(), st.config.scheme_type, variant)
+    };
+
+    ui.scheme_desc_label
+        .set_label(&format!("{}: {}", selected_scheme.label(), selected_scheme.description()));
+
+    let Some(wp) = wp_opt else {
+        ui.scheme_flow_box.insert(
+            &gtk::Label::builder()
+                .label("Select a wallpaper to preview all 10 adaptive schemes live.")
+                .css_classes(["dim-label"])
+                .margin_top(12)
+                .margin_bottom(12)
+                .build(),
+            -1,
+        );
+        return;
+    };
+
+    let mut css = String::with_capacity(2048);
+
+    for (idx, &scheme) in SchemeType::ALL.iter().enumerate() {
+        let pal = generate_wallpaper_palette(&wp, scheme);
+        let r = pal.roles(variant);
+        let is_selected = scheme == selected_scheme;
+
+        css.push_str(&format!(
+            ".ks-{idx} {{ background-color: {surf}; color: {fg}; }}\n\
+             .ks-{idx}-chip {{ background-color: {svar}; }}\n\
+             .ks-{idx}-p {{ background-color: {p}; }}\n\
+             .ks-{idx}-s {{ background-color: {s}; }}\n\
+             .ks-{idx}-t {{ background-color: {t}; }}\n",
+            surf = r.surface,
+            fg = r.on_surface,
+            svar = r.surface_variant,
+            p = r.primary,
+            s = r.secondary,
+            t = r.tertiary,
+        ));
+
+        let card_btn = gtk::Button::builder()
+            .has_frame(false)
+            .tooltip_text(format!("{}: {}", scheme.label(), scheme.description()))
+            .css_classes(if is_selected {
+                vec![
+                    "kroma-scheme-card".to_string(),
+                    "kroma-scheme-card-active".to_string(),
+                    format!("ks-{idx}"),
+                ]
+            } else {
+                vec!["kroma-scheme-card".to_string(), format!("ks-{idx}")]
+            })
+            .build();
+        card_btn.set_cursor_from_name(Some("pointer"));
+
+        let inner = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(8)
+            .build();
+
+        let top = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(4)
+            .build();
+        top.append(
+            &gtk::Label::builder()
+                .label(scheme.label())
+                .xalign(0.0)
+                .hexpand(true)
+                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .css_classes(["heading"])
+                .build(),
+        );
+        if is_selected {
+            top.append(&gtk::Image::from_icon_name("object-select-symbolic"));
+        } else {
+            let family_tag = match scheme {
+                SchemeType::TonalSpot
+                | SchemeType::Content
+                | SchemeType::FruitSalad
+                | SchemeType::Rainbow
+                | SchemeType::Monochrome => "M3",
+                _ => "Noc",
+            };
+            top.append(
+                &gtk::Label::builder()
+                    .label(family_tag)
+                    .css_classes(["kroma-scheme-tag"])
+                    .build(),
+            );
+        }
+        inner.append(&top);
+
+        let chip = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(6)
+            .css_classes(["kroma-scheme-chip".to_string(), format!("ks-{idx}-chip")])
+            .build();
+        for suffix in ["p", "s", "t"] {
+            chip.append(
+                &gtk::Box::builder()
+                    .css_classes(["kroma-swatch-sm".to_string(), format!("ks-{idx}-{suffix}")])
+                    .build(),
+            );
+        }
+        inner.append(&chip);
+
+        card_btn.set_child(Some(&inner));
+
+        let state_c = Rc::clone(state);
+        let ui_c = Rc::clone(ui);
+        card_btn.connect_clicked(move |_| {
+            let (should_reapply, new_dyn) = {
+                let mut st = state_c.borrow_mut();
+                st.config.scheme_type = scheme;
+                let _ = st.config.save();
+                let new_dyn = st
+                    .wallpaper
+                    .as_ref()
+                    .map(|w| generate_wallpaper_palette(w, scheme));
+                st.dynamic_palette = new_dyn.clone();
+                let is_adaptive_active = st
+                    .config
+                    .active_theme
+                    .as_deref()
+                    .map(|n| n.starts_with("Wallpaper"))
+                    .unwrap_or(false);
+                (is_adaptive_active, new_dyn)
+            };
+            if should_reapply {
+                if let Some(pal) = new_dyn {
+                    apply_async(&state_c, &ui_c, &pal, None);
+                    return;
+                }
+            }
+            rebuild_scheme_gallery(&state_c, &ui_c);
+            refresh_active_summary(&state_c, &ui_c);
+        });
+
+        ui.scheme_flow_box.insert(&card_btn, -1);
+    }
+
+    state.borrow().scheme_cards_provider.load_from_string(&css);
+}
+
+fn refresh_active_summary(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>) {
+    let st = state.borrow();
+    let enabled_tpls = st.config.enabled_templates.len();
+    let variant = resolve_variant(&st.config, st.wallpaper.as_ref().map(|w| w.is_dark));
+    let v_str = match variant {
+        ThemeVariant::Dark => "Dark",
+        ThemeVariant::Light => "Light",
+    };
+
+    // Update Pinned Sidebar Dock & Studio Active Card
+    while let Some(c) = ui.dock_strip_box.first_child() {
+        ui.dock_strip_box.remove(&c);
+    }
+    while let Some(c) = ui.active_swatches_box.first_child() {
+        ui.active_swatches_box.remove(&c);
+    }
+
+    let active_pal = st
+        .config
+        .active_theme
+        .as_deref()
+        .and_then(|n| resolve_active_palette(&st, n))
+        .or_else(|| st.dynamic_palette.clone());
+
+    if let Some(pal) = active_pal.as_ref() {
+        let r = pal.roles(variant);
+        for (i, (label, hex)) in [
+            ("Surface", &r.surface),
+            ("Container", &r.surface_variant),
+            ("Primary", &r.primary),
+            ("Secondary", &r.secondary),
+            ("Tertiary", &r.tertiary),
+        ]
+        .iter()
+        .enumerate()
+        {
+            ui.active_swatches_box.append(
+                &gtk::Box::builder()
+                    .css_classes(["kroma-swatch", &format!("kroma-act-sw-{i}")])
+                    .tooltip_text(format!("{label}: {hex}"))
+                    .build(),
+            );
+            if i >= 1 {
+                ui.dock_strip_box.append(
+                    &gtk::Box::builder()
+                        .css_classes([format!("kroma-act-sw-{i}")])
+                        .build(),
+                );
+            }
+        }
+    }
+
+    if let Some(active) = st.config.active_theme.as_deref() {
+        let src = st
+            .registry
+            .find_by_name(active)
+            .map(|p| p.source.label())
+            .unwrap_or("Adaptive");
+        ui.dock_theme_label.set_label(active);
+        ui.dock_meta_label
+            .set_label(&format!("{v_str} · {src}"));
+        ui.active_summary_title
+            .set_label(&format!("{active} ({v_str})"));
+        ui.active_summary_subtitle.set_label(&format!(
+            "{src} palette · Selected scheme: {}",
+            st.config.scheme_type.label()
+        ));
+    } else {
+        ui.dock_theme_label.set_label("Default Adwaita");
+        ui.dock_meta_label.set_label(&format!("{v_str} · System"));
+        ui.active_summary_title.set_label("Default System Theme");
+        ui.active_summary_subtitle.set_label(&format!(
+            "Click Match Wallpaper or Apply Adaptive Scheme ({})",
+            st.config.scheme_type.label()
+        ));
+    }
+
+    ui.apps_status_title
+        .set_label(&format!("{enabled_tpls} Active Templates"));
+    let shell_state = if st.config.apply_gnome_shell {
+        "GNOME Shell ON"
+    } else {
+        "GNOME Shell OFF"
+    };
+    let gtk_state = if st.config.apply_gtk4 || st.config.apply_gtk3 {
+        "GTK4/3 ON"
+    } else {
+        "GTK OFF"
+    };
+    ui.apps_status_subtitle.set_label(&format!(
+        "{gtk_state} · {shell_state} · All configs synced as kroma.*"
+    ));
+    ui.nav_apps_badge.set_label(&enabled_tpls.to_string());
+}
+
+// ============================================================================
+// WALLHAVEN GALLERY & FULL-SIZE PREVIEW DIALOG
+// ============================================================================
 
 fn trigger_wallhaven_fetch(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>) {
     let query = {
         let mut st = state.borrow_mut();
-        if st.wh_fetching {
-            return;
-        }
         st.wh_fetching = true;
         st.wh_loaded_once = true;
-
         let mut q = st.wh_query.clone();
+        q.color = None;
         if st.wh_filter_by_theme_color {
             let variant = resolve_variant(&st.config, st.wallpaper.as_ref().map(|w| w.is_dark));
-            let active_hex = st
-                .config
-                .active_theme
-                .as_deref()
-                .and_then(|n| resolve_active_palette(&st, n))
-                .map(|p| p.roles(variant).primary.clone())
-                .or_else(|| st.wallpaper.as_ref().map(|w| w.primary_accent.to_hex()));
-            q.color = active_hex;
-        } else {
-            q.color = None;
+            if let Some(active) = st.config.active_theme.as_deref() {
+                if let Some(p) = resolve_active_palette(&st, active) {
+                    q.color = Some(p.roles(variant).primary.clone());
+                }
+            }
+            if q.color.is_none() {
+                if let Some(wp) = st.wallpaper.as_ref() {
+                    q.color = Some(wp.primary_accent.to_hex());
+                }
+            }
         }
         q
     };
@@ -2254,7 +2946,7 @@ fn rebuild_wallhaven_grid(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>) {
         ui.wh_flow_box.insert(
             &gtk::Label::builder()
                 .label("No wallpapers found for this query.")
-                .margin_top(24)
+                .margin_top(28)
                 .css_classes(["dim-label"])
                 .build(),
             -1,
@@ -2268,20 +2960,46 @@ fn rebuild_wallhaven_grid(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>) {
     for (idx, wp) in items.iter().enumerate() {
         let card = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
-            .spacing(8)
+            .spacing(10)
             .css_classes(["kroma-wh-card"])
             .build();
 
         let pic = gtk::Picture::builder()
             .width_request(290)
-            .height_request(164)
+            .height_request(168)
             .can_shrink(true)
             .content_fit(gtk::ContentFit::Cover)
             .css_classes(["kroma-thumb-frame"])
             .build();
+
+        let overlay = gtk::Overlay::new();
+        overlay.set_child(Some(&pic));
+        overlay.add_overlay(
+            &gtk::Label::builder()
+                .label(&wp.resolution)
+                .halign(gtk::Align::Start)
+                .valign(gtk::Align::Start)
+                .margin_start(8)
+                .margin_top(8)
+                .css_classes(["kroma-glass-pill"])
+                .build(),
+        );
+        if !wp.category.is_empty() {
+            overlay.add_overlay(
+                &gtk::Label::builder()
+                    .label(&wp.category)
+                    .halign(gtk::Align::End)
+                    .valign(gtk::Align::Start)
+                    .margin_end(8)
+                    .margin_top(8)
+                    .css_classes(["kroma-glass-pill"])
+                    .build(),
+            );
+        }
+
         let thumb_btn = gtk::Button::builder()
             .has_frame(false)
-            .child(&pic)
+            .child(&overlay)
             .tooltip_text("Click to preview full wallpaper")
             .css_classes(["kroma-thumb-btn"])
             .build();
@@ -2296,50 +3014,39 @@ fn rebuild_wallhaven_grid(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>) {
         card.append(&thumb_btn);
         pics.push(pic);
 
-        let meta_row = gtk::Box::builder()
+        let footer_row = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
             .spacing(6)
+            .valign(gtk::Align::Center)
             .build();
 
-        meta_row.append(
-            &gtk::Label::builder()
-                .label(&wp.resolution)
-                .css_classes(["kroma-pill", "kroma-pill-community"])
-                .build(),
-        );
-        meta_row.append(
-            &gtk::Label::builder()
-                .label(&wp.category)
-                .css_classes(["kroma-pill", "kroma-pill-official"])
-                .build(),
-        );
-        meta_row.append(&gtk::Box::builder().hexpand(true).build());
-
+        let dots_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(5)
+            .hexpand(true)
+            .valign(gtk::Align::Center)
+            .build();
         for (c_idx, hex) in wp.colors.iter().take(5).enumerate() {
             let cls = format!("kroma-wh-c-{idx}-{c_idx}");
             wh_css.push_str(&format!(".{cls} {{ background-color: {hex}; }}\n"));
-            meta_row.append(
+            dots_box.append(
                 &gtk::Box::builder()
                     .css_classes(["kroma-mini-dot".to_string(), cls])
                     .tooltip_text(hex.as_str())
                     .build(),
             );
         }
-        card.append(&meta_row);
+        footer_row.append(&dots_box);
 
-        let btn_row = gtk::Box::builder()
-            .orientation(gtk::Orientation::Horizontal)
-            .spacing(8)
-            .homogeneous(true)
-            .build();
-
-        let match_btn = gtk::Button::builder()
-            .label("Set & Match Theme")
-            .css_classes(["suggested-action", "pill"])
-            .build();
         let adaptive_btn = gtk::Button::builder()
-            .label("Set & Adaptive")
+            .label("Adaptive")
+            .tooltip_text("Set wallpaper & generate adaptive scheme")
             .css_classes(["pill"])
+            .build();
+        let match_btn = gtk::Button::builder()
+            .label("Match")
+            .tooltip_text("Set wallpaper & apply closest Noctalia theme")
+            .css_classes(["suggested-action", "pill"])
             .build();
 
         {
@@ -2357,9 +3064,9 @@ fn rebuild_wallhaven_grid(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>) {
             });
         }
 
-        btn_row.append(&match_btn);
-        btn_row.append(&adaptive_btn);
-        card.append(&btn_row);
+        footer_row.append(&adaptive_btn);
+        footer_row.append(&match_btn);
+        card.append(&footer_row);
 
         ui.wh_flow_box.insert(&card, -1);
     }
@@ -2370,7 +3077,6 @@ fn rebuild_wallhaven_grid(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>) {
         st.wh_color_provider.load_from_string(&wh_css);
     }
 
-    // Stream thumbnails on a single background thread reusing the pooled keep-alive HTTP client
     std::thread::spawn(move || {
         for (index, wp) in items.into_iter().enumerate() {
             if let Ok(path) = download_thumbnail(&wp) {
@@ -2410,21 +3116,6 @@ fn start_wallhaven_save_only(ui: &Rc<UiRefs>, wp: WallhavenWallpaper) {
     });
 }
 
-fn format_file_size(bytes: u64) -> String {
-    if bytes == 0 {
-        return String::new();
-    }
-    if bytes >= 1024 * 1024 {
-        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
-    } else if bytes >= 1024 {
-        format!("{} KB", bytes / 1024)
-    } else {
-        format!("{bytes} B")
-    }
-}
-
-/// Opens a modal full-resolution preview dialog for a Wallhaven wallpaper, with instant thumbnail
-/// placeholder, background full-res streaming, keyboard/button Prev/Next navigation, and quick actions.
 fn open_wallhaven_preview(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>, index: usize) {
     if state.borrow().wh_results.get(index).is_none() {
         return;
@@ -2459,7 +3150,6 @@ fn open_wallhaven_preview(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>, index:
     header.pack_start(&nav_box);
     toolbar_view.add_top_bar(&header);
 
-    // Main stage with full-resolution Picture + translucent loading pill overlay
     let picture = gtk::Picture::builder()
         .can_shrink(true)
         .hexpand(true)
@@ -2502,13 +3192,11 @@ fn open_wallhaven_preview(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>, index:
     overlay.add_overlay(&loading_box);
     toolbar_view.set_content(Some(&overlay));
 
-    // Bottom bar: palette swatches on the left, apply/save actions on the right
     let bottom_bar = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
         .spacing(12)
         .css_classes(["kroma-preview-bar"])
         .build();
-
     let swatches_box = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
         .spacing(6)
@@ -2536,10 +3224,8 @@ fn open_wallhaven_preview(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>, index:
     bottom_bar.append(&adaptive_btn);
     bottom_bar.append(&match_btn);
     toolbar_view.add_bottom_bar(&bottom_bar);
-
     dialog.set_child(Some(&toolbar_view));
 
-    // Prev / Next button & keyboard navigation
     {
         let state_c = Rc::clone(state);
         prev_btn.connect_clicked(move |_| {
@@ -2610,7 +3296,6 @@ fn open_wallhaven_preview(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>, index:
     }
     toolbar_view.add_controller(key_ctrl);
 
-    // Action buttons
     {
         let state_c = Rc::clone(state);
         let ui_c = Rc::clone(ui);
@@ -2660,8 +3345,6 @@ fn open_wallhaven_preview(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>, index:
             }
         });
     }
-
-    // Release texture & session state immediately when dialog closes
     {
         let state_c = Rc::clone(state);
         dialog.connect_closed(move |_| {
@@ -2751,7 +3434,6 @@ fn load_wallhaven_preview_at(state: &Rc<RefCell<AppState>>, index: usize) {
         }
         st.preview_color_provider.load_from_string(&css);
 
-        // If full-resolution image is already cached or downloaded, show it immediately!
         if let Some(full_path) = cached_full_path(&wp) {
             set_picture_from_path(&session.picture, &full_path);
             session.loading_spinner.stop();
@@ -2759,7 +3441,6 @@ fn load_wallhaven_preview_at(state: &Rc<RefCell<AppState>>, index: usize) {
             return;
         }
 
-        // Otherwise show cached thumbnail immediately as crisp placeholder while streaming full-res
         if let Some(thumb_path) = cached_thumbnail_path(&wp) {
             set_picture_from_path(&session.picture, &thumb_path);
         } else {
@@ -2775,7 +3456,6 @@ fn load_wallhaven_preview_at(state: &Rc<RefCell<AppState>>, index: usize) {
     });
 }
 
-/// Opens a clean full-size preview dialog for the currently active local wallpaper.
 fn open_local_wallpaper_preview(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>) {
     let wp = {
         let st = state.borrow();
@@ -2800,8 +3480,10 @@ fn open_local_wallpaper_preview(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>) 
         .and_then(|s| s.to_str())
         .unwrap_or("Wallpaper");
     let tone = if wp.is_dark { "Dark mood" } else { "Light mood" };
-    let subtitle = format!("{tone} · {}", wp.path.display());
-    header.set_title_widget(Some(&adw::WindowTitle::new(fname, &subtitle)));
+    header.set_title_widget(Some(&adw::WindowTitle::new(
+        fname,
+        &format!("{tone} · {}", wp.path.display()),
+    )));
     toolbar_view.add_top_bar(&header);
 
     let picture = gtk::Picture::builder()
@@ -2854,7 +3536,7 @@ fn open_local_wallpaper_preview(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>) 
                 wp.primary_accent.to_hex(),
                 wp.secondary_accent.to_hex()
             ))
-            .css_classes(["caption", "dim-label"])
+            .css_classes(["caption", "dim-label", "kroma-mono"])
             .build(),
     );
 
@@ -2871,267 +3553,15 @@ fn open_local_wallpaper_preview(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>) 
     dialog.present(Some(&ui.window));
 }
 
-fn resolve_active_palette(st: &AppState, name: &str) -> Option<Palette> {
-    if name.starts_with("Wallpaper") {
-        st.dynamic_palette.clone()
-    } else {
-        st.registry.find_by_name(name).cloned()
-    }
-}
-
-fn reload_wallpaper_and_apply_best(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>) {
-    match desktop::current_wallpaper().and_then(|p| analyze_wallpaper(&p)) {
-        Ok(analysis) => {
-            {
-                let mut st = state.borrow_mut();
-                st.dynamic_palette =
-                    Some(generate_wallpaper_palette(&analysis, st.config.scheme_type));
-                st.wallpaper = Some(analysis);
-                st.themes_dirty = true;
-            }
-            apply_best_match(state, ui);
-        }
-        Err(e) => show_toast(ui, &format!("Wallpaper analysis failed: {e}")),
-    }
-}
-
-fn apply_best_match(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>) {
-    let best_palette = {
-        let st = state.borrow();
-        let Some(wp) = st.wallpaper.as_ref() else {
-            return;
-        };
-        let variant = resolve_variant(&st.config, Some(wp.is_dark));
-        let ranked = rank_palettes(st.registry.all(), wp, variant, st.config.source_filter);
-        ranked.first().map(|m| (m.palette.clone(), m.score))
-    };
-
-    if let Some((palette, score)) = best_palette {
-        apply_async(state, ui, &palette, Some(score));
-    } else {
-        show_toast(ui, "No palettes available for the selected filter");
-    }
-}
-
-/// Immediately updates Kroma's own live preview and applies GNOME + template files asynchronously
-/// on a worker thread so the UI never stutters (even when heavy hooks like Papirus run).
-fn apply_async(
-    state: &Rc<RefCell<AppState>>,
-    ui: &Rc<UiRefs>,
-    palette: &Palette,
-    score: Option<f32>,
-) {
-    let (config_snapshot, variant, wp_path) = {
-        let mut st = state.borrow_mut();
-        let variant = resolve_variant(&st.config, st.wallpaper.as_ref().map(|w| w.is_dark));
-        st.config.active_theme = Some(palette.name.clone());
-        st.config.active_variant = Some(variant);
-        st.themes_dirty = true;
-        let _ = st.config.save();
-        update_live_preview_css(&st.live_theme_provider, palette, variant);
-        let wp_path = st.wallpaper.as_ref().map(|w| w.path.clone());
-        (st.config.clone(), variant, wp_path)
-    };
-
-    let style_mgr = adw::StyleManager::default();
-    style_mgr.set_color_scheme(match variant {
-        ThemeVariant::Dark => adw::ColorScheme::ForceDark,
-        ThemeVariant::Light => adw::ColorScheme::ForceLight,
-    });
-
-    refresh_visible(state, ui);
-
-    let pal_owned = palette.clone();
-    std::thread::spawn(move || {
-        let result =
-            apply_palette(&pal_owned, variant, wp_path.as_deref(), &config_snapshot)
-                .map_err(|e| e.to_string());
-        post_ui_event(UiEvent::ThemeApplied { result, score });
-    });
-}
-
-fn update_live_preview_css(provider: &gtk::CssProvider, palette: &Palette, variant: ThemeVariant) {
-    let css = render_gtk4_css(palette, variant, palette.roles(variant));
-    provider.load_from_string(&css);
-}
-
-fn refresh_visible(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>) {
-    refresh_overview_and_counts(state, ui);
-    match ui.view_stack.visible_child_name().as_deref() {
-        Some("themes") => rebuild_theme_grid(state, ui),
-        Some("app-theming") => {
-            ensure_templates_tab_initialized(state, ui);
-            rebuild_template_list(state, ui);
-        }
-        _ => {}
-    }
-}
-
-fn refresh_overview_and_counts(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>) {
-    refresh_theme_filter_counts(state, ui);
-    refresh_hero(state, ui);
-    refresh_active_summary(state, ui);
-    if state.borrow().templates_initialized {
-        refresh_template_counts(state, ui);
-    }
-}
-
-fn refresh_theme_filter_counts(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>) {
-    let st = state.borrow();
-    let (official, community, custom) = st.registry.counts();
-    let total = official + community + custom;
-    ui.btn_all.set_label(&format!("All ({total})"));
-    ui.btn_official.set_label(&format!("Official ({official})"));
-    ui.btn_community
-        .set_label(&format!("Community ({community})"));
-    ui.btn_custom.set_label(&format!("Custom ({custom})"));
-}
-
-fn refresh_template_counts(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>) {
-    let st = state.borrow();
-    let reg = TemplateRegistry::global();
-    let (tpl_off, tpl_comm) = reg.counts();
-    let tpl_enabled = count_enabled(reg, &st.config);
-    let tpl_total = tpl_off + tpl_comm;
-    ui.tpl_btn_all.set_label(&format!("All ({tpl_total})"));
-    ui.tpl_btn_official.set_label(&format!("Official ({tpl_off})"));
-    ui.tpl_btn_community
-        .set_label(&format!("Community ({tpl_comm})"));
-    ui.tpl_btn_enabled
-        .set_label(&format!("Enabled ({tpl_enabled})"));
-    ui.tpl_summary_label.set_label(&format!(
-        "{tpl_enabled} of {tpl_total} templates active ({tpl_off} official, {tpl_comm} community) — all applied as kroma.*"
-    ));
-}
-
-fn refresh_active_summary(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>) {
-    let st = state.borrow();
-    let enabled_tpls = st.config.enabled_templates.len();
-    if let Some(active) = st.config.active_theme.as_deref() {
-        let variant = resolve_variant(&st.config, st.wallpaper.as_ref().map(|w| w.is_dark));
-        let v_str = match variant {
-            ThemeVariant::Dark => "Dark",
-            ThemeVariant::Light => "Light",
-        };
-        let src = st
-            .registry
-            .find_by_name(active)
-            .map(|p| p.source.label())
-            .unwrap_or("Dynamic");
-        ui.active_summary_title
-            .set_label(&format!("{active} ({v_str})"));
-        ui.active_summary_subtitle.set_label(&format!(
-            "{src} palette · Scheme: {} · {enabled_tpls} app templates enabled",
-            st.config.scheme_type.label()
-        ));
-    } else {
-        ui.active_summary_title
-            .set_label("Default GNOME / Adwaita");
-        ui.active_summary_subtitle.set_label(&format!(
-            "Click Match Wallpaper or Apply Adaptive Scheme ({}) · {enabled_tpls} app templates ready",
-            st.config.scheme_type.label()
-        ));
-    }
-}
-
-fn refresh_hero(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>) {
-    let st = state.borrow();
-
-    while let Some(child) = ui.swatch_box.first_child() {
-        ui.swatch_box.remove(&child);
-    }
-    while let Some(child) = ui.scheme_preview_box.first_child() {
-        ui.scheme_preview_box.remove(&child);
-    }
-
-    let Some(wp) = st.wallpaper.as_ref() else {
-        ui.wallpaper_name_label
-            .set_label("No active wallpaper detected");
-        ui.wallpaper_meta_label
-            .set_label("Pick a local file or fetch one from Wallhaven");
-        ui.top_match_label.set_label("");
-        ui.apply_best_btn.set_sensitive(false);
-        ui.apply_adaptive_btn.set_sensitive(false);
-        return;
-    };
-
-    ui.apply_best_btn.set_sensitive(true);
-    ui.apply_adaptive_btn.set_sensitive(true);
-
-    let preview_path = decode_to_temp_png_if_jxl(&wp.path).unwrap_or_else(|| wp.path.clone());
-    set_picture_from_path(&ui.wallpaper_picture, &preview_path);
-
-    let fname = wp
-        .path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("Wallpaper");
-    ui.wallpaper_name_label.set_label(fname);
-
-    let tone = if wp.is_dark { "Dark mood" } else { "Light mood" };
-    ui.wallpaper_meta_label.set_label(&format!(
-        "{tone} · Primary {} · Secondary {} · {}",
-        wp.primary_accent.to_hex(),
-        wp.secondary_accent.to_hex(),
-        wp.path.display()
-    ));
-
-    let mut hero_css = String::with_capacity(512);
-    for (idx, dc) in wp.dominant_colors.iter().take(6).enumerate() {
-        let hex = dc.rgb.to_hex();
-        hero_css.push_str(&format!(".kroma-wp-sw-{idx} {{ background-color: {hex}; }}\n"));
-        ui.swatch_box.append(
-            &gtk::Box::builder()
-                .css_classes(["kroma-swatch", &format!("kroma-wp-sw-{idx}")])
-                .tooltip_text(format!("{hex} ({:.0}%)", dc.weight * 100.0))
-                .build(),
-        );
-    }
-
-    let variant = resolve_variant(&st.config, Some(wp.is_dark));
-    if let Some(dyn_pal) = st.dynamic_palette.as_ref() {
-        let r = dyn_pal.roles(variant);
-        for (i, (label, hex)) in [
-            ("Surface", &r.surface),
-            ("Container", &r.surface_variant),
-            ("Primary", &r.primary),
-            ("Secondary", &r.secondary),
-            ("Tertiary", &r.tertiary),
-        ]
-        .iter()
-        .enumerate()
-        {
-            hero_css.push_str(&format!(".kroma-sch-sw-{i} {{ background-color: {hex}; }}\n"));
-            ui.scheme_preview_box.append(
-                &gtk::Box::builder()
-                    .css_classes(["kroma-scheme-swatch", &format!("kroma-sch-sw-{i}")])
-                    .tooltip_text(format!("{label}: {hex}"))
-                    .build(),
-            );
-        }
-    }
-    st.hero_swatch_provider.load_from_string(&hero_css);
-
-    let ranked = rank_palettes(st.registry.all(), wp, variant, st.config.source_filter);
-    if let Some(best) = ranked.first() {
-        ui.top_match_label.set_label(&format!(
-            "Best Match: {}  ({:.0}% · {})",
-            best.palette.name,
-            best.score,
-            best.palette.source.label()
-        ));
-    } else {
-        ui.top_match_label
-            .set_label("No themes match the current source filter");
-    }
-}
+// ============================================================================
+// THEMES GRID (MINI-WINDOW PALETTE CARDS)
+// ============================================================================
 
 fn rebuild_theme_grid(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>) {
     while let Some(child) = ui.flow_box.first_child() {
         ui.flow_box.remove(&child);
     }
 
-    // Store lightweight card metadata only (avoid cloning full Palette structs into every closure)
     struct CardMeta {
         name: String,
         source: PaletteSource,
@@ -3209,7 +3639,7 @@ fn rebuild_theme_grid(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>) {
     };
 
     ui.theme_count_label.set_label(&format!(
-        "Showing {} Noctalia palettes ({} variant) — click any card to apply",
+        "{} palettes ({})",
         items.len(),
         match variant {
             ThemeVariant::Dark => "Dark",
@@ -3217,17 +3647,17 @@ fn rebuild_theme_grid(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>) {
         }
     ));
 
-    let mut css = String::with_capacity(items.len() * 240);
+    let mut css = String::with_capacity(items.len() * 280);
 
     for (idx, item) in items.iter().enumerate() {
         css.push_str(&format!(
             ".kc-{idx} {{ background-color: {surf}; color: {fg}; }}\n\
-             .kc-{idx}-var {{ background-color: {svar}; border-radius: 10px; padding: 8px; }}\n\
+             .kc-{idx}-var {{ background-color: {svar}; }}\n\
+             .kc-{idx}-fg {{ background-color: {fg}; }}\n\
              .kc-{idx}-p {{ background-color: {p}; }}\n\
              .kc-{idx}-s {{ background-color: {s}; }}\n\
              .kc-{idx}-t {{ background-color: {t}; }}\n\
-             .kc-{idx}-e {{ background-color: {e}; }}\n\
-             .kc-{idx}-bar {{ background-color: {p}; }}\n",
+             .kc-{idx}-e {{ background-color: {e}; }}\n",
             surf = item.surface,
             fg = item.on_surface,
             svar = item.surface_variant,
@@ -3246,20 +3676,87 @@ fn rebuild_theme_grid(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>) {
             .has_frame(false)
             .css_classes(if is_active {
                 vec![
-                    "kroma-card".to_string(),
-                    "kroma-card-active".to_string(),
+                    "kroma-theme-card".to_string(),
+                    "kroma-theme-card-active".to_string(),
                     format!("kc-{idx}"),
                 ]
             } else {
-                vec!["kroma-card".to_string(), format!("kc-{idx}")]
+                vec!["kroma-theme-card".to_string(), format!("kc-{idx}")]
             })
             .build();
+        card_btn.set_cursor_from_name(Some("pointer"));
 
         let card_inner = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
-            .spacing(8)
+            .spacing(10)
             .build();
 
+        // Mini Desktop Window Mockup
+        let mock = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(7)
+            .css_classes(["kroma-mock-window".to_string(), format!("kc-{idx}-var")])
+            .build();
+
+        let mock_top = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(5)
+            .build();
+        for dot_cls in ["e", "t", "p"] {
+            mock_top.append(
+                &gtk::Box::builder()
+                    .css_classes(["kroma-mock-dot".to_string(), format!("kc-{idx}-{dot_cls}")])
+                    .build(),
+            );
+        }
+        mock.append(&mock_top);
+
+        let mock_body = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(7)
+            .build();
+        mock_body.append(
+            &gtk::Box::builder()
+                .css_classes(["kroma-mock-sidebar".to_string(), format!("kc-{idx}")])
+                .build(),
+        );
+
+        let mock_main = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(6)
+            .hexpand(true)
+            .valign(gtk::Align::Center)
+            .build();
+        mock_main.append(
+            &gtk::Box::builder()
+                .css_classes(["kroma-mock-line".to_string(), format!("kc-{idx}-fg")])
+                .build(),
+        );
+        let mock_chips = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(5)
+            .build();
+        mock_chips.append(
+            &gtk::Box::builder()
+                .css_classes(["kroma-mock-pill".to_string(), format!("kc-{idx}-p")])
+                .build(),
+        );
+        mock_chips.append(
+            &gtk::Box::builder()
+                .css_classes(["kroma-mini-dot".to_string(), format!("kc-{idx}-s")])
+                .build(),
+        );
+        mock_chips.append(
+            &gtk::Box::builder()
+                .css_classes(["kroma-mini-dot".to_string(), format!("kc-{idx}-t")])
+                .build(),
+        );
+        mock_main.append(&mock_chips);
+        mock_body.append(&mock_main);
+        mock.append(&mock_body);
+        card_inner.append(&mock);
+
+        // Title + badges row
         let title_row = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
             .spacing(6)
@@ -3277,30 +3774,6 @@ fn rebuild_theme_grid(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>) {
             title_row.append(&gtk::Image::from_icon_name("object-select-symbolic"));
         }
         card_inner.append(&title_row);
-
-        let preview_panel = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(8)
-            .css_classes([format!("kc-{idx}-var")])
-            .build();
-        preview_panel.append(
-            &gtk::Box::builder()
-                .css_classes(["kroma-mini-bar".to_string(), format!("kc-{idx}-bar")])
-                .build(),
-        );
-        let dots_row = gtk::Box::builder()
-            .orientation(gtk::Orientation::Horizontal)
-            .spacing(6)
-            .build();
-        for suffix in ["p", "s", "t", "e"] {
-            dots_row.append(
-                &gtk::Box::builder()
-                    .css_classes(["kroma-mini-dot".to_string(), format!("kc-{idx}-{suffix}")])
-                    .build(),
-            );
-        }
-        preview_panel.append(&dots_row);
-        card_inner.append(&preview_panel);
 
         let badge_row = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
@@ -3329,7 +3802,6 @@ fn rebuild_theme_grid(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>) {
         card_inner.append(&badge_row);
         card_btn.set_child(Some(&card_inner));
 
-        // Capture only the 12-byte theme name String (no heavy Palette clone!)
         let state_click = Rc::clone(state);
         let ui_click = Rc::clone(ui);
         let pal_name = item.name.clone();
@@ -3351,14 +3823,74 @@ fn rebuild_theme_grid(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>) {
     state.borrow().dynamic_card_provider.load_from_string(&css);
 }
 
+// ============================================================================
+// APP THEMING TEMPLATES LIST (LAZILY INITIALIZED)
+// ============================================================================
+
+fn ensure_templates_tab_initialized(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>) {
+    if state.borrow().templates_initialized {
+        return;
+    }
+    let reg = TemplateRegistry::global();
+    let installed = detect_installed_template_ids(reg);
+
+    let mut keys = vec!["all".to_string()];
+    let mut labels = vec!["All Categories".to_string()];
+    for c in reg.categories() {
+        let label = match c.as_str() {
+            "system" => "System",
+            "terminal" => "Terminal",
+            "editor" => "Editor",
+            "browser" => "Browser",
+            "chat" => "Chat",
+            "audio" => "Audio",
+            "launcher" => "Launcher",
+            "ai" => "AI & CLI",
+            "gaming" => "Gaming",
+            "compositor" => "Compositor",
+            _ => "Misc",
+        };
+        keys.push(c);
+        labels.push(label.to_string());
+    }
+    let label_refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+    ui.cat_dropdown
+        .set_model(Some(&gtk::StringList::new(&label_refs)));
+    *ui.cat_keys.borrow_mut() = keys;
+
+    {
+        let mut st = state.borrow_mut();
+        st.installed_template_ids = Some(installed);
+        st.templates_initialized = true;
+    }
+    refresh_template_counts(state, ui);
+}
+
+fn refresh_template_counts(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>) {
+    let st = state.borrow();
+    let reg = TemplateRegistry::global();
+    let (tpl_off, tpl_comm) = reg.counts();
+    let tpl_enabled = count_enabled(reg, &st.config);
+    let tpl_total = tpl_off + tpl_comm;
+    ui.tpl_btn_all.set_label(&format!("All ({tpl_total})"));
+    ui.tpl_btn_official
+        .set_label(&format!("Official ({tpl_off})"));
+    ui.tpl_btn_community
+        .set_label(&format!("Community ({tpl_comm})"));
+    ui.tpl_btn_enabled
+        .set_label(&format!("Enabled ({tpl_enabled})"));
+    ui.tpl_summary_label.set_label(&format!(
+        "{tpl_enabled} of {tpl_total} active ({tpl_off} official · {tpl_comm} community)"
+    ));
+    ui.nav_apps_badge.set_label(&tpl_enabled.to_string());
+}
+
 fn rebuild_template_list(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>) {
     while let Some(child) = ui.tpl_list_box.first_child() {
         ui.tpl_list_box.remove(&child);
     }
 
     let reg = TemplateRegistry::global();
-
-    // Only collect references into static TemplateRegistry — ZERO heavy AppTemplate clones!
     let rows: Vec<(&'static crate::templates::AppTemplate, bool, bool)> = {
         let mut st = state.borrow_mut();
         st.templates_dirty = false;
@@ -3378,7 +3910,9 @@ fn rebuild_template_list(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>) {
                     TemplateSourceFilter::Official if tpl.source != TemplateSource::Official => {
                         return None;
                     }
-                    TemplateSourceFilter::Community if tpl.source != TemplateSource::Community => {
+                    TemplateSourceFilter::Community
+                        if tpl.source != TemplateSource::Community =>
+                    {
                         return None;
                     }
                     TemplateSourceFilter::EnabledOnly if !enabled => return None,
@@ -3418,10 +3952,8 @@ fn rebuild_template_list(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>) {
         list
     };
 
-    ui.tpl_count_label.set_label(&format!(
-        "Showing {} application templates — toggle any app to sync kroma.* automatically",
-        rows.len()
-    ));
+    ui.tpl_count_label
+        .set_label(&format!("{} templates", rows.len()));
 
     if rows.is_empty() {
         ui.tpl_list_box.append(
@@ -3438,21 +3970,34 @@ fn rebuild_template_list(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>) {
     for (tpl, enabled, installed) in rows {
         let row_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
-            .spacing(12)
+            .spacing(14)
             .css_classes(["kroma-tpl-row"])
             .build();
 
+        let icon_badge = gtk::Box::builder()
+            .halign(gtk::Align::Center)
+            .valign(gtk::Align::Center)
+            .css_classes(["kroma-tpl-icon-badge"])
+            .build();
+        icon_badge.append(
+            &gtk::Image::builder()
+                .icon_name(category_icon_name(&tpl.category))
+                .hexpand(true)
+                .vexpand(true)
+                .build(),
+        );
+        row_box.append(&icon_badge);
+
         let left = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
-            .spacing(4)
+            .spacing(3)
             .hexpand(true)
             .build();
 
         let title_line = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
-            .spacing(8)
+            .spacing(7)
             .build();
-
         title_line.append(
             &gtk::Label::builder()
                 .label(&tpl.name)
@@ -3497,10 +4042,10 @@ fn rebuild_template_list(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>) {
         );
         left.append(
             &gtk::Label::builder()
-                .label(format!("Output: {}", tpl.primary_output_preview()))
+                .label(tpl.primary_output_preview())
                 .xalign(0.0)
                 .ellipsize(gtk::pango::EllipsizeMode::Middle)
-                .css_classes(["caption", "dim-label"])
+                .css_classes(["caption", "dim-label", "kroma-mono"])
                 .build(),
         );
 
@@ -3509,7 +4054,6 @@ fn rebuild_template_list(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>) {
             .valign(gtk::Align::Center)
             .build();
 
-        // Capture ONLY a lightweight &'static AppTemplate pointer (zero heap duplication!)
         let state_sw = Rc::clone(state);
         let ui_sw = Rc::clone(ui);
         switch.connect_state_set(move |_, is_on| {
@@ -3542,7 +4086,7 @@ fn rebuild_template_list(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>) {
                         });
                     }
                 } else {
-                    show_toast(&ui_sw, &format!("Enabled template '{}'", tpl.name));
+                    show_toast(&ui_sw, &format!("Enabled '{}'", tpl.name));
                 }
             } else {
                 if tpl.id == "gnome-shell" {
@@ -3552,7 +4096,7 @@ fn rebuild_template_list(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>) {
                         let _ = undo_template(tpl);
                     });
                 }
-                show_toast(&ui_sw, &format!("Disabled template '{}'", tpl.name));
+                show_toast(&ui_sw, &format!("Disabled '{}'", tpl.name));
             }
 
             refresh_template_counts(&state_sw, &ui_sw);
@@ -3565,6 +4109,10 @@ fn rebuild_template_list(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>) {
         ui.tpl_list_box.append(&row_box);
     }
 }
+
+// ============================================================================
+// SELF-UPDATER DIALOG
+// ============================================================================
 
 fn open_update_dialog(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>, info: UpdateInfo) {
     let dialog = adw::Dialog::builder()
@@ -3651,9 +4199,7 @@ fn open_update_dialog(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>, info: Upda
     let spinner = gtk::Spinner::builder().visible(false).build();
     let status_label = gtk::Label::builder()
         .label(if info.has_update {
-            format!(
-                "Ready to download and update directly ({pkg_kind})."
-            )
+            format!("Ready to download and update directly ({pkg_kind}).")
         } else {
             "You are already running the latest release.".to_string()
         })
@@ -3677,7 +4223,6 @@ fn open_update_dialog(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>, info: Upda
         .label("Close")
         .css_classes(["pill"])
         .build();
-
     let action_btn = gtk::Button::builder()
         .label(if info.has_update {
             "Update Now"
@@ -3691,7 +4236,6 @@ fn open_update_dialog(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>, info: Upda
             vec!["pill"]
         })
         .build();
-
     let restart_btn = gtk::Button::builder()
         .label("Restart Kroma")
         .visible(false)
@@ -3723,10 +4267,7 @@ fn open_update_dialog(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>, info: Upda
             btn_c.set_sensitive(false);
             spin_c.set_visible(true);
             spin_c.start();
-            lbl_c.set_label(&format!(
-                "Downloading & installing {}…",
-                info_c.tag_name
-            ));
+            lbl_c.set_label(&format!("Downloading & installing {}…", info_c.tag_name));
             let info_bg = info_c.clone();
             std::thread::spawn(move || {
                 let res = updater::perform_update(&info_bg).map_err(|e| e.to_string());
@@ -3766,6 +4307,91 @@ fn open_update_dialog(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>, info: Upda
     });
 
     dialog.present(Some(&ui.window));
+}
+
+// ============================================================================
+// CORE THEME APPLICATION HELPERS
+// ============================================================================
+
+fn resolve_active_palette(st: &AppState, name: &str) -> Option<Palette> {
+    if name.starts_with("Wallpaper") {
+        st.dynamic_palette.clone()
+    } else {
+        st.registry.find_by_name(name).cloned()
+    }
+}
+
+fn reload_wallpaper_and_apply_best(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>) {
+    match desktop::current_wallpaper().and_then(|p| analyze_wallpaper(&p)) {
+        Ok(analysis) => {
+            {
+                let mut st = state.borrow_mut();
+                st.dynamic_palette =
+                    Some(generate_wallpaper_palette(&analysis, st.config.scheme_type));
+                st.wallpaper = Some(analysis);
+                st.themes_dirty = true;
+            }
+            apply_best_match(state, ui);
+        }
+        Err(e) => show_toast(ui, &format!("Wallpaper analysis failed: {e}")),
+    }
+}
+
+fn apply_best_match(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>) {
+    let best_palette = {
+        let st = state.borrow();
+        let Some(wp) = st.wallpaper.as_ref() else {
+            return;
+        };
+        let variant = resolve_variant(&st.config, Some(wp.is_dark));
+        let ranked = rank_palettes(st.registry.all(), wp, variant, st.config.source_filter);
+        ranked.first().map(|m| (m.palette.clone(), m.score))
+    };
+
+    if let Some((palette, score)) = best_palette {
+        apply_async(state, ui, &palette, Some(score));
+    } else {
+        show_toast(ui, "No palettes available for the selected filter");
+    }
+}
+
+fn apply_async(
+    state: &Rc<RefCell<AppState>>,
+    ui: &Rc<UiRefs>,
+    palette: &Palette,
+    score: Option<f32>,
+) {
+    let (config_snapshot, variant, wp_path) = {
+        let mut st = state.borrow_mut();
+        let variant = resolve_variant(&st.config, st.wallpaper.as_ref().map(|w| w.is_dark));
+        st.config.active_theme = Some(palette.name.clone());
+        st.config.active_variant = Some(variant);
+        st.themes_dirty = true;
+        let _ = st.config.save();
+        update_live_preview_css(&st.live_theme_provider, palette, variant);
+        let wp_path = st.wallpaper.as_ref().map(|w| w.path.clone());
+        (st.config.clone(), variant, wp_path)
+    };
+
+    let style_mgr = adw::StyleManager::default();
+    style_mgr.set_color_scheme(match variant {
+        ThemeVariant::Dark => adw::ColorScheme::ForceDark,
+        ThemeVariant::Light => adw::ColorScheme::ForceLight,
+    });
+
+    refresh_visible(state, ui);
+
+    let pal_owned = palette.clone();
+    std::thread::spawn(move || {
+        let result = apply_palette(&pal_owned, variant, wp_path.as_deref(), &config_snapshot)
+            .map_err(|e| e.to_string());
+        post_ui_event(UiEvent::ThemeApplied { result, score });
+    });
+}
+
+fn update_live_preview_css(provider: &gtk::CssProvider, palette: &Palette, variant: ThemeVariant) {
+    let css = render_gtk4_css(palette, variant, palette.roles(variant));
+    provider.load_from_string(&css);
 }
 
 fn set_picture_from_path(picture: &gtk::Picture, path: &Path) {

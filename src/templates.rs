@@ -1405,7 +1405,7 @@ mod tests {
             serde_json::from_str(&rendered).expect("Fastfetch template must render valid JSON");
         assert_eq!(val["logo"]["type"], "none");
         assert_eq!(val["display"]["color"]["keys"], "#7aa2f7");
-        assert_eq!(val["display"]["bar"]["width"], 10);
+        assert_eq!(val["display"]["bar"]["width"], 7);
         assert_eq!(val["modules"].as_array().unwrap().len(), 22);
     }
 

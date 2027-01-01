@@ -133,7 +133,7 @@ jobs:
           install -m 644 assets/kroma.desktop "${APPDIR}/dev.kroma.ThemeSwitcher.desktop"
           install -m 644 assets/kroma.desktop "${APPDIR}/usr/share/applications/dev.kroma.ThemeSwitcher.desktop"
           install -m 644 assets/kroma.svg "${APPDIR}/dev.kroma.ThemeSwitcher.svg"
-          install -m 644 assets/kroma.svg "${APPDIR}/.DirIcon"
+          install -m 644 assets/kroma-256.png "${APPDIR}/.DirIcon"
           install -m 644 assets/kroma.svg "${APPDIR}/usr/share/icons/hicolor/scalable/apps/dev.kroma.ThemeSwitcher.svg"
           install -m 644 assets/kroma-128.png "${APPDIR}/usr/share/icons/hicolor/128x128/apps/dev.kroma.ThemeSwitcher.png"
           install -m 644 assets/kroma-256.png "${APPDIR}/usr/share/icons/hicolor/256x256/apps/dev.kroma.ThemeSwitcher.png"

@@ -1,3 +1,4 @@
+pub mod styles;
 pub mod window;
 
 use crate::config::APP_ID;
