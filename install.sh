@@ -32,6 +32,11 @@ if [ "$ENABLE_WATCHER" -eq 1 ]; then
     "${BIN_DIR}/kroma" install --enable-watcher
 else
     "${BIN_DIR}/kroma" install
+    # Restart the background watcher automatically if the user already has it running
+    if command -v systemctl >/dev/null 2>&1 && systemctl --user is-active --quiet kroma-watcher.service 2>/dev/null; then
+        echo "==> Restarting running kroma-watcher.service..."
+        systemctl --user restart kroma-watcher.service || true
+    fi
 fi
 
 echo ""

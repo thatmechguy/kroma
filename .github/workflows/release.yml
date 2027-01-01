@@ -1,0 +1,99 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.2.0)"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux-x86_64:
+    name: Build Linux x86_64
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install GTK4 & Libadwaita dev dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            pkg-config \
+            libgtk-4-dev \
+            libadwaita-1-dev \
+            librsvg2-bin
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run unit tests
+        run: cargo test --locked
+
+      - name: Build release binary
+        run: cargo build --release --locked
+
+      - name: Package release archive
+        env:
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          PKG="kroma-${TAG}-x86_64-linux"
+          mkdir -p "dist/${PKG}"
+          cp target/release/kroma "dist/${PKG}/kroma"
+          cp README.md LICENSE "dist/${PKG}/"
+          cat > "dist/${PKG}/install-release.sh" <<'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+
+          SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+          BIN_DIR="${HOME}/.local/bin"
+          ENABLE_WATCHER=0
+
+          for arg in "$@"; do
+              case "$arg" in
+                  --enable-watcher) ENABLE_WATCHER=1 ;;
+                  -h|--help)
+                      echo "Usage: ./install-release.sh [--enable-watcher]"
+                      exit 0
+                      ;;
+              esac
+          done
+
+          mkdir -p "$BIN_DIR"
+          install -m 755 "${SCRIPT_DIR}/kroma" "${BIN_DIR}/kroma"
+
+          if [ "$ENABLE_WATCHER" -eq 1 ]; then
+              "${BIN_DIR}/kroma" install --enable-watcher
+          else
+              "${BIN_DIR}/kroma" install
+              if command -v systemctl >/dev/null 2>&1 && systemctl --user is-active --quiet kroma-watcher.service 2>/dev/null; then
+                  systemctl --user restart kroma-watcher.service || true
+              fi
+          fi
+
+          echo "Kroma installed/updated successfully at ${BIN_DIR}/kroma"
+          EOF
+          chmod +x "dist/${PKG}/install-release.sh"
+
+          tar -C dist -czf "dist/${PKG}.tar.gz" "${PKG}"
+          (cd dist && sha256sum "${PKG}.tar.gz" > SHA256SUMS.txt)
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.tag || github.ref_name }}
+          name: Kroma ${{ github.event.inputs.tag || github.ref_name }}
+          generate_release_notes: true
+          files: |
+            dist/kroma-*-x86_64-linux.tar.gz
+            dist/SHA256SUMS.txt

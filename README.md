@@ -43,7 +43,27 @@ Kroma extracts the dominant colors from your wallpaper, matches **135+ official 
 
 ## Installation
 
-### 1. Install Build & Runtime Dependencies
+### Option A: Prebuilt Binary (Recommended)
+
+Download the latest `kroma-v*-x86_64-linux.tar.gz` archive from the [GitHub Releases](https://github.com/thatmechguy/kroma/releases/latest) page, or run:
+
+```bash
+# Install runtime libraries first if not already present (GTK4 + Libadwaita)
+curl -fsSL https://api.github.com/repos/thatmechguy/kroma/releases/latest \
+  | grep -o 'https://[^"]*x86_64-linux\.tar\.gz' \
+  | head -n 1 \
+  | xargs curl -fSL -o /tmp/kroma.tar.gz
+
+tar -xzf /tmp/kroma.tar.gz -C /tmp
+/tmp/kroma-*/install-release.sh
+rm -rf /tmp/kroma.tar.gz /tmp/kroma-*
+```
+
+Pass `--enable-watcher` to `/tmp/kroma-*/install-release.sh` to also enable the automatic wallpaper watcher daemon.
+
+### Option B: Build from Source
+
+#### 1. Install Build & Runtime Dependencies
 
 Kroma requires Rust (`cargo`) and GTK4 + Libadwaita development libraries.
 
@@ -76,7 +96,7 @@ sudo apt install libjxl-tools
 sudo zypper install gcc pkg-config rust cargo gtk4-devel libadwaita-devel rsvg-convert libjxl-tools
 ```
 
-### 2. Clone & Install Kroma
+#### 2. Clone & Install Kroma
 
 ```bash
 git clone https://github.com/thatmechguy/kroma.git
@@ -100,6 +120,37 @@ kroma install --enable-watcher  # Optional: auto-theme whenever your wallpaper c
 ```
 
 > Make sure `~/.local/bin` is in your `$PATH` (add `export PATH="$HOME/.local/bin:$PATH"` to `~/.bashrc` or `~/.zshrc` if needed).
+
+---
+
+## Updating
+
+### If Installed from GitHub Releases (Prebuilt Binary)
+
+Re-run the release installer to pull the latest version, replace `~/.local/bin/kroma`, refresh desktop integration, and automatically restart `kroma-watcher.service` if active:
+
+```bash
+curl -fsSL https://api.github.com/repos/thatmechguy/kroma/releases/latest \
+  | grep -o 'https://[^"]*x86_64-linux\.tar\.gz' \
+  | head -n 1 \
+  | xargs curl -fSL -o /tmp/kroma.tar.gz
+
+tar -xzf /tmp/kroma.tar.gz -C /tmp
+/tmp/kroma-*/install-release.sh
+rm -rf /tmp/kroma.tar.gz /tmp/kroma-*
+```
+
+### If Installed from Source (Git)
+
+Pull the latest commits and re-run `./install.sh` (it automatically rebuilds, replaces `~/.local/bin/kroma`, refreshes icons/desktop entry, and restarts the watcher daemon if running):
+
+```bash
+cd kroma
+git pull origin main
+./install.sh
+```
+
+Your existing configuration (`~/.config/kroma/config.json`), enabled templates, and downloaded wallpapers are preserved across updates.
 
 ### Optional Desktop Extras
 
