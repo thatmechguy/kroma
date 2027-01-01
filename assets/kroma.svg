@@ -1,0 +1,128 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <!-- Base tile gradients (midnight indigo surface) -->
+    <linearGradient id="tileBase" x1="12" y1="8" x2="116" y2="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#23274c"/>
+      <stop offset="52%" stop-color="#171935"/>
+      <stop offset="100%" stop-color="#0e1024"/>
+    </linearGradient>
+
+    <linearGradient id="tileLip" x1="64" y1="104" x2="64" y2="122" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#101228"/>
+      <stop offset="100%" stop-color="#070814"/>
+    </linearGradient>
+
+    <linearGradient id="rimHighlight" x1="64" y1="10" x2="64" y2="114" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.28"/>
+      <stop offset="32%" stop-color="#b3b8ed" stop-opacity="0.09"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0.32"/>
+    </linearGradient>
+
+    <!-- Soft ambient aurora glow behind emblem -->
+    <radialGradient id="auroraGlow" cx="64" cy="62" r="46" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7aa2f7" stop-opacity="0.30"/>
+      <stop offset="48%" stop-color="#cba6f7" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#15162e" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- 4 chromatic arc gradients -->
+    <linearGradient id="arcGold" x1="26" y1="54" x2="56" y2="24" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fab387"/>
+      <stop offset="100%" stop-color="#f7e9a8"/>
+    </linearGradient>
+
+    <linearGradient id="arcBlue" x1="72" y1="24" x2="102" y2="54" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#cba6f7"/>
+      <stop offset="100%" stop-color="#7aa2f7"/>
+    </linearGradient>
+
+    <linearGradient id="arcMint" x1="102" y1="70" x2="72" y2="100" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7dcfff"/>
+      <stop offset="100%" stop-color="#a0ddc0"/>
+    </linearGradient>
+
+    <linearGradient id="arcRose" x1="56" y1="100" x2="26" y2="70" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f38ba8"/>
+      <stop offset="100%" stop-color="#ebbcba"/>
+    </linearGradient>
+
+    <!-- Stylized 'K' Chromatic Prism Emblem -->
+    <linearGradient id="kStem" x1="50" y1="40" x2="50" y2="84" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f7e9a8"/>
+      <stop offset="55%" stop-color="#fab387"/>
+      <stop offset="100%" stop-color="#f38ba8"/>
+    </linearGradient>
+
+    <linearGradient id="kUpper" x1="52" y1="62" x2="80" y2="41" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#cba6f7"/>
+      <stop offset="100%" stop-color="#7aa2f7"/>
+    </linearGradient>
+
+    <linearGradient id="kLower" x1="56" y1="60" x2="80" y2="83" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7dcfff"/>
+      <stop offset="100%" stop-color="#a0ddc0"/>
+    </linearGradient>
+
+    <linearGradient id="moonGrad" x1="94" y1="18" x2="108" y2="32" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fff6cf"/>
+      <stop offset="100%" stop-color="#f7e9a8"/>
+    </linearGradient>
+
+    <filter id="tileShadow" x="-15%" y="-12%" width="130%" height="132%">
+      <feDropShadow dx="0" dy="4" stdDeviation="3.5" flood-color="#04050d" flood-opacity="0.48"/>
+    </filter>
+
+    <filter id="emblemShadow" x="-35%" y="-35%" width="170%" height="170%">
+      <feDropShadow dx="0" dy="3" stdDeviation="3.2" flood-color="#050612" flood-opacity="0.58"/>
+    </filter>
+
+    <clipPath id="tileClip">
+      <rect x="10" y="10" width="108" height="104" rx="26" ry="26"/>
+    </clipPath>
+  </defs>
+
+  <!-- Subtle GNOME-style tactile bottom lip -->
+  <rect x="10" y="16" width="108" height="104" rx="26" ry="26" fill="url(#tileLip)" filter="url(#tileShadow)"/>
+
+  <!-- Main midnight tile -->
+  <g clip-path="url(#tileClip)">
+    <rect x="10" y="10" width="108" height="104" rx="26" ry="26" fill="url(#tileBase)"/>
+    <circle cx="64" cy="62" r="48" fill="url(#auroraGlow)"/>
+    <path d="M10 10 L118 10 L118 42 C88 54 44 56 10 38 Z" fill="#ffffff" opacity="0.038"/>
+  </g>
+
+  <!-- Crisp inner rim stroke -->
+  <rect x="10.75" y="10.75" width="106.5" height="102.5" rx="25.25" ry="25.25"
+        fill="none" stroke="url(#rimHighlight)" stroke-width="1.5"/>
+
+  <!-- Perfectly symmetric 4-quadrant chromatic palette wheel -->
+  <g fill="none" stroke-width="6.2" stroke-linecap="round" opacity="0.96">
+    <path d="M 26.34 54.00 A 38.5 38.5 0 0 1 56.00 24.34" stroke="url(#arcGold)"/>
+    <path d="M 72.00 24.34 A 38.5 38.5 0 0 1 101.66 54.00" stroke="url(#arcBlue)"/>
+    <path d="M 101.66 70.00 A 38.5 38.5 0 0 1 72.00 99.66" stroke="url(#arcMint)"/>
+    <path d="M 56.00 99.66 A 38.5 38.5 0 0 1 26.34 70.00" stroke="url(#arcRose)"/>
+  </g>
+
+  <!-- Inner recessed disc -->
+  <circle cx="64" cy="62" r="28.5" fill="#101227" opacity="0.78"/>
+  <circle cx="64" cy="62" r="28.5" fill="none" stroke="#ffffff" stroke-opacity="0.075" stroke-width="1"/>
+
+  <!-- Stylized Chromatic 'K' Emblem -->
+  <g filter="url(#emblemShadow)">
+    <!-- Lower diagonal arm (Cyan -> Mint) -->
+    <line x1="56" y1="62" x2="78" y2="81" stroke="url(#kLower)" stroke-width="11" stroke-linecap="round"/>
+    <!-- Subtle shadow under upper arm -->
+    <line x1="54" y1="62" x2="66" y2="53" stroke="#090a18" stroke-width="14.5" stroke-linecap="round" opacity="0.40"/>
+    <!-- Upper diagonal arm (Lavender -> Blue) -->
+    <line x1="55" y1="62" x2="78" y2="43" stroke="url(#kUpper)" stroke-width="11" stroke-linecap="round"/>
+    <!-- Vertical stem (Gold -> Peach -> Rose) -->
+    <line x1="51" y1="43" x2="51" y2="81" stroke="url(#kStem)" stroke-width="11" stroke-linecap="round"/>
+    <!-- Crisp star sparkle at K vertex -->
+    <path d="M55 55.2 L57.1 59.9 L61.8 62 L57.1 64.1 L55 68.8 L52.9 64.1 L48.2 62 L52.9 59.9 Z"
+          fill="#ffffff" opacity="0.96"/>
+  </g>
+
+  <!-- Crescent moon accent tucked in top-right corner -->
+  <path d="M 101.2 18.8 A 6.2 6.2 0 1 0 107.8 27.6 A 4.9 4.9 0 1 1 101.2 18.8 Z"
+        fill="url(#moonGrad)" opacity="0.94"/>
+</svg>

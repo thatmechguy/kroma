@@ -1,0 +1,22 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Kroma
+GenericName=Adaptive Linux Theme Switcher
+Comment=Match desktop, window manager, and application themes automatically to wallpaper colors across GNOME, KDE Plasma, XFCE, Hyprland, Sway, Niri, i3, and more
+Exec=kroma
+Icon=dev.kroma.ThemeSwitcher
+Terminal=false
+Categories=Settings;DesktopSettings;GTK;
+Keywords=theme;noctalia;wallpaper;gnome;kde;hyprland;sway;niri;xfce;colors;palette;gtk;libadwaita;templates;wallhaven;
+StartupNotify=true
+StartupWMClass=dev.kroma.ThemeSwitcher
+Actions=match-wallpaper;reset-theme;
+
+[Desktop Action match-wallpaper]
+Name=Match Current Wallpaper
+Exec=kroma sync
+
+[Desktop Action reset-theme]
+Name=Reset to Default Theme
+Exec=kroma reset
