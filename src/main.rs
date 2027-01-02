@@ -684,8 +684,17 @@ fn handle_templates_cli(action: TemplateCommands) -> Result<()> {
             })?;
             cfg.set_template_enabled(&tpl.id, false);
             cfg.save()?;
-            let _ = undo_template(tpl);
-            println!("Disabled template '{}'.", tpl.name);
+            let removed = undo_template(tpl).unwrap_or(0);
+            if removed > 0 {
+                println!(
+                    "Disabled template '{}' (removed {} theme file{}).",
+                    tpl.name,
+                    removed,
+                    if removed == 1 { "" } else { "s" }
+                );
+            } else {
+                println!("Disabled template '{}'.", tpl.name);
+            }
             Ok(())
         }
         TemplateCommands::Apply => {

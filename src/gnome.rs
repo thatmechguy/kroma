@@ -146,54 +146,72 @@ pub fn apply_palette(
     })
 }
 
-/// Restores default GNOME / Adwaita styling by removing `kroma.css` (and any legacy `noctalia.css`) overrides.
-pub fn reset_gnome_theme() -> Result<()> {
+/// Removes Kroma's generated CSS (`kroma.css`, legacy `noctalia.css`, extensions) and `@import`
+/// directive from a single GTK config directory (`"gtk-4.0"` or `"gtk-3.0"`).
+/// Returns the number of theme files/directories removed.
+pub fn reset_gtk_theme_dir(sub: &str) -> usize {
+    let mut removed = 0;
     if let Some(cfg_dir) = dirs::config_dir() {
-        for sub in ["gtk-4.0", "gtk-3.0"] {
-            let dir = cfg_dir.join(sub);
-            for fname in [THEME_CSS_FILENAME, "noctalia.css"] {
-                let p = dir.join(fname);
-                if p.exists() {
-                    let _ = fs::remove_file(&p);
-                }
-            }
-            let gtk_css = dir.join("gtk.css");
-            if let Ok(content) = fs::read_to_string(&gtk_css) {
-                let cleaned: Vec<&str> = content
-                    .lines()
-                    .filter(|l| !l.contains(THEME_CSS_FILENAME) && !l.contains("noctalia.css"))
-                    .collect();
-                let new_content = cleaned.join("\n").trim().to_string();
-                if new_content.is_empty() {
-                    let _ = fs::remove_file(&gtk_css);
-                } else {
-                    let _ = fs::write(&gtk_css, format!("{new_content}\n"));
+        let dir = cfg_dir.join(sub);
+        for fname in [THEME_CSS_FILENAME, "noctalia.css", "kroma-extensions.css"] {
+            let p = dir.join(fname);
+            if p.exists() || p.symlink_metadata().is_ok() {
+                if fs::remove_file(&p).is_ok() {
+                    removed += 1;
                 }
             }
         }
+        let ext_dir = dir.join("kroma-extensions");
+        if ext_dir.exists() && fs::remove_dir_all(&ext_dir).is_ok() {
+            removed += 1;
+        }
+        let gtk_css = dir.join("gtk.css");
+        if let Ok(content) = fs::read_to_string(&gtk_css) {
+            let cleaned: Vec<&str> = content
+                .lines()
+                .filter(|l| !l.contains(THEME_CSS_FILENAME) && !l.contains("noctalia.css"))
+                .collect();
+            let new_content = cleaned.join("\n").trim().to_string();
+            if new_content.is_empty() {
+                if fs::remove_file(&gtk_css).is_ok() {
+                    removed += 1;
+                }
+            } else {
+                let _ = fs::write(&gtk_css, format!("{new_content}\n"));
+            }
+        }
     }
+    removed
+}
 
+/// Restores default GNOME / Adwaita styling by removing `kroma.css` (and any legacy `noctalia.css`) overrides.
+pub fn reset_gnome_theme() -> Result<()> {
+    let _ = reset_gtk_theme_dir("gtk-4.0");
+    let _ = reset_gtk_theme_dir("gtk-3.0");
     let _ = gsettings_set("org.gnome.desktop.interface", "accent-color", "blue");
-    disable_gnome_shell_theme();
+    let _ = disable_gnome_shell_theme();
 
     Ok(())
 }
 
 /// Resets the GNOME Shell User Theme back to default and removes Kroma's generated shell CSS.
-pub fn disable_gnome_shell_theme() {
+/// Returns the number of Kroma shell theme directories removed.
+pub fn disable_gnome_shell_theme() -> usize {
+    let mut removed = 0;
     let _ = set_gnome_shell_user_theme("");
     if let Some(data_dir) = dirs::data_local_dir() {
         let kroma_dir = data_dir.join("themes").join(SHELL_THEME_NAME);
-        if kroma_dir.exists() {
-            let _ = fs::remove_dir_all(&kroma_dir);
+        if kroma_dir.exists() && fs::remove_dir_all(&kroma_dir).is_ok() {
+            removed += 1;
         }
     }
     if let Some(home) = dirs::home_dir() {
         let legacy_dir = home.join(".themes").join(SHELL_THEME_NAME);
-        if legacy_dir.exists() {
-            let _ = fs::remove_dir_all(&legacy_dir);
+        if legacy_dir.exists() && fs::remove_dir_all(&legacy_dir).is_ok() {
+            removed += 1;
         }
     }
+    removed
 }
 
 /// Returns true if GNOME Shell's `User Themes` extension (system or per-user) is installed.

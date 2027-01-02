@@ -359,13 +359,99 @@ pub fn apply_enabled_templates(
     TemplateApplyReport { applied, errors }
 }
 
+fn applied_manifest_path(data_dir: &Path, tpl_id: &str) -> PathBuf {
+    data_dir
+        .join("applied_files")
+        .join(format!("{tpl_id}.json"))
+}
+
+fn load_applied_manifest(data_dir: &Path, tpl_id: &str) -> Vec<PathBuf> {
+    let p = applied_manifest_path(data_dir, tpl_id);
+    fs::read_to_string(&p)
+        .ok()
+        .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+        .map(|list| list.into_iter().map(PathBuf::from).collect())
+        .unwrap_or_default()
+}
+
+fn save_applied_manifest(data_dir: &Path, tpl_id: &str, paths: &[PathBuf]) {
+    let p = applied_manifest_path(data_dir, tpl_id);
+    if let Some(parent) = p.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let list: Vec<String> = paths
+        .iter()
+        .map(|pb| pb.to_string_lossy().into_owned())
+        .collect();
+    if let Ok(json) = serde_json::to_string_pretty(&list) {
+        let _ = fs::write(&p, json);
+    }
+}
+
+fn clear_applied_manifest(data_dir: &Path, tpl_id: &str) {
+    let p = applied_manifest_path(data_dir, tpl_id);
+    if p.exists() {
+        let _ = fs::remove_file(&p);
+    }
+}
+
+fn resolve_file_output_paths(
+    file: &TemplateFile,
+    script_root: &Path,
+    config_dir_for_hooks: &str,
+    ctx: Option<&RenderContext>,
+) -> Vec<PathBuf> {
+    let mut target_paths: Vec<PathBuf> = file
+        .output_paths
+        .iter()
+        .map(|p| expand_env_path_with_base(p, script_root))
+        .collect();
+
+    if target_paths.is_empty() {
+        if let Some(dyn_cmd) = &file.output_path_dynamic {
+            let cmd_str = match ctx {
+                Some(c) => c.render(dyn_cmd, config_dir_for_hooks),
+                None => dyn_cmd
+                    .replace("{{ config_dir }}", config_dir_for_hooks)
+                    .replace("{{config_dir}}", config_dir_for_hooks),
+            };
+            if let Ok(out) = Command::new("bash")
+                .arg("-c")
+                .arg(&cmd_str)
+                .current_dir(script_root)
+                .output()
+            {
+                if out.status.success() {
+                    for line in String::from_utf8_lossy(&out.stdout).lines() {
+                        let trimmed = line.trim();
+                        if !trimmed.is_empty() {
+                            target_paths.push(expand_env_path_with_base(trimmed, script_root));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    target_paths
+}
+
 /// Applies a single official or community Noctalia template immediately.
 pub fn apply_single_template(
     tpl: &AppTemplate,
     ctx: &RenderContext,
     run_hooks: bool,
 ) -> Result<()> {
-    let script_root = ensure_template_scripts(tpl)?;
+    apply_single_template_with_data_dir(tpl, ctx, run_hooks, &AppConfig::data_dir())
+}
+
+fn apply_single_template_with_data_dir(
+    tpl: &AppTemplate,
+    ctx: &RenderContext,
+    run_hooks: bool,
+    data_dir: &Path,
+) -> Result<()> {
+    let script_root = ensure_template_scripts_in(tpl, data_dir)?;
     let config_dir_for_hooks = match tpl.source {
         TemplateSource::Official => script_root
             .parent()
@@ -376,36 +462,12 @@ pub fn apply_single_template(
     };
 
     let mut hooks_to_run: Vec<String> = Vec::new();
+    let mut written_paths: Vec<PathBuf> = Vec::new();
 
     for file in &tpl.files {
         let rendered = ctx.render(&file.content, &config_dir_for_hooks);
-
-        let mut target_paths: Vec<PathBuf> = file
-            .output_paths
-            .iter()
-            .map(|p| expand_env_path_with_base(p, &script_root))
-            .collect();
-
-        if target_paths.is_empty() {
-            if let Some(dyn_cmd) = &file.output_path_dynamic {
-                let cmd_str = ctx.render(dyn_cmd, &config_dir_for_hooks);
-                if let Ok(out) = Command::new("bash")
-                    .arg("-c")
-                    .arg(&cmd_str)
-                    .current_dir(&script_root)
-                    .output()
-                {
-                    if out.status.success() {
-                        for line in String::from_utf8_lossy(&out.stdout).lines() {
-                            let trimmed = line.trim();
-                            if !trimmed.is_empty() {
-                                target_paths.push(expand_env_path_with_base(trimmed, &script_root));
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        let target_paths =
+            resolve_file_output_paths(file, &script_root, &config_dir_for_hooks, Some(ctx));
 
         for path in target_paths {
             if let Some(parent) = path.parent() {
@@ -414,6 +476,9 @@ pub fn apply_single_template(
             }
             fs::write(&path, &rendered)
                 .with_context(|| format!("Failed to write {}", path.display()))?;
+            if !written_paths.contains(&path) {
+                written_paths.push(path);
+            }
         }
 
         if run_hooks {
@@ -424,6 +489,10 @@ pub fn apply_single_template(
                 }
             }
         }
+    }
+
+    if !written_paths.is_empty() {
+        save_applied_manifest(data_dir, &tpl.id, &written_paths);
     }
 
     if run_hooks {
@@ -455,9 +524,31 @@ pub fn apply_single_template(
     Ok(())
 }
 
-/// Runs undo hooks (or removes generated output files) when disabling a template.
-pub fn undo_template(tpl: &AppTemplate) -> Result<()> {
-    let script_root = ensure_template_scripts(tpl)?;
+/// Runs undo hooks, removes all generated theme files from app folders, prunes empty Kroma-owned
+/// theme subdirectories, and cleans dangling Kroma config references when disabling a template.
+/// Returns the number of theme files/directories removed.
+pub fn undo_template(tpl: &AppTemplate) -> Result<usize> {
+    undo_template_with_data_dir(tpl, &AppConfig::data_dir())
+}
+
+fn undo_template_with_data_dir(tpl: &AppTemplate, data_dir: &Path) -> Result<usize> {
+    match tpl.id.as_str() {
+        "gnome-shell" => {
+            clear_applied_manifest(data_dir, &tpl.id);
+            return Ok(crate::gnome::disable_gnome_shell_theme());
+        }
+        "gtk4" => {
+            clear_applied_manifest(data_dir, &tpl.id);
+            return Ok(crate::gnome::reset_gtk_theme_dir("gtk-4.0"));
+        }
+        "gtk3" => {
+            clear_applied_manifest(data_dir, &tpl.id);
+            return Ok(crate::gnome::reset_gtk_theme_dir("gtk-3.0"));
+        }
+        _ => {}
+    }
+
+    let script_root = ensure_template_scripts_in(tpl, data_dir)?;
     let config_dir_for_hooks = match tpl.source {
         TemplateSource::Official => script_root
             .parent()
@@ -467,24 +558,307 @@ pub fn undo_template(tpl: &AppTemplate) -> Result<()> {
         TemplateSource::Community => script_root.to_string_lossy().into_owned(),
     };
 
+    // 1. Gather every generated theme file path (recorded manifest + static + dynamic outputs)
+    let mut candidate_paths: Vec<PathBuf> = Vec::new();
+    let mut push_unique = |p: PathBuf| {
+        if !candidate_paths.contains(&p) {
+            candidate_paths.push(p);
+        }
+    };
+
+    for p in load_applied_manifest(data_dir, &tpl.id) {
+        push_unique(p);
+    }
+    for file in &tpl.files {
+        for p in resolve_file_output_paths(file, &script_root, &config_dir_for_hooks, None) {
+            push_unique(p);
+        }
+    }
+
+    let existed_before: HashSet<PathBuf> = candidate_paths
+        .iter()
+        .filter(|p| path_exists_or_symlink(p) && !p.is_dir())
+        .cloned()
+        .collect();
+
+    // 2. Run deduplicated undo hooks first (so scripts can cleanly un-register config lines & reload apps)
+    let mut ran_hooks: Vec<String> = Vec::new();
     for file in &tpl.files {
         if let Some(undo) = &file.undo_hook {
             let cmd = undo
                 .replace("{{ config_dir }}", &config_dir_for_hooks)
                 .replace("{{config_dir}}", &config_dir_for_hooks);
-            let _ = Command::new("bash")
-                .arg("-c")
-                .arg(&cmd)
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status();
+            if !ran_hooks.contains(&cmd) {
+                ran_hooks.push(cmd.clone());
+                let _ = Command::new("bash")
+                    .arg("-c")
+                    .arg(&cmd)
+                    .current_dir(&script_root)
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status();
+            }
         }
     }
-    Ok(())
+
+    // 3. Remove any generated theme files still present in app folders and prune empty Kroma subdirs
+    let mut removed_count = 0usize;
+    for path in &candidate_paths {
+        if path_exists_or_symlink(path) && !path.is_dir() {
+            if fs::remove_file(path).is_ok() {
+                removed_count += 1;
+            }
+        } else if existed_before.contains(path) {
+            // Undo hook already removed this file cleanly
+            removed_count += 1;
+        }
+        prune_empty_kroma_dirs(path, data_dir);
+    }
+
+    // 4. Clean up dangling Kroma config references for community apps without an undo_hook
+    if ran_hooks.is_empty() {
+        cleanup_community_config_refs(&tpl.id);
+    }
+
+    clear_applied_manifest(data_dir, &tpl.id);
+    Ok(removed_count)
 }
 
-fn ensure_template_scripts(tpl: &AppTemplate) -> Result<PathBuf> {
-    let base = AppConfig::data_dir()
+fn path_exists_or_symlink(path: &Path) -> bool {
+    path.exists() || path.symlink_metadata().is_ok()
+}
+
+fn is_kroma_owned_dir_name(name: &str) -> bool {
+    let low = name.to_lowercase();
+    low.contains("kroma")
+        || low == "matugen"
+        || low == "brave-theme"
+        || low == "brave-origin-theme"
+        || low == "libreoffice-theme-staging"
+}
+
+/// Removes up to 3 levels of now-empty Kroma-owned directories above a deleted theme file
+/// (e.g. `yazi/flavors/kroma.yazi`, `walker/themes/kroma`, `Mailspring/packages/kroma/styles`).
+/// Never removes non-empty directories, app config/themes folders, or Kroma's own data root.
+fn prune_empty_kroma_dirs(file_path: &Path, kroma_data_root: &Path) {
+    let protected: Vec<PathBuf> = [
+        dirs::home_dir(),
+        dirs::config_dir(),
+        dirs::data_local_dir(),
+        dirs::cache_dir(),
+        dirs::state_dir(),
+        Some(kroma_data_root.to_path_buf()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+
+    let mut cur = file_path.parent().map(Path::to_path_buf);
+    for _ in 0..3 {
+        let Some(dir) = cur else { break };
+        if protected.iter().any(|p| p == &dir) {
+            break;
+        }
+        let dir_name = dir
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default();
+        let parent_name = dir
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|s| s.to_str())
+            .unwrap_or_default();
+
+        if !is_kroma_owned_dir_name(dir_name) && !is_kroma_owned_dir_name(parent_name) {
+            break;
+        }
+        // fs::remove_dir only succeeds when the directory is completely empty
+        if fs::remove_dir(&dir).is_err() {
+            break;
+        }
+        cur = dir.parent().map(Path::to_path_buf);
+    }
+}
+
+/// Removes matching lines from a text config file, writing back only if changed.
+fn remove_lines_from_file<F>(path: &Path, should_remove: F) -> bool
+where
+    F: Fn(&str) -> bool,
+{
+    let Ok(content) = fs::read_to_string(path) else {
+        return false;
+    };
+    let mut changed = false;
+    let kept: Vec<&str> = content
+        .lines()
+        .filter(|line| {
+            if should_remove(line) {
+                changed = true;
+                false
+            } else {
+                true
+            }
+        })
+        .collect();
+    if changed {
+        let updated = if kept.is_empty() {
+            String::new()
+        } else {
+            format!("{}\n", kept.join("\n"))
+        };
+        let _ = fs::write(path, updated);
+    }
+    changed
+}
+
+/// Cleans dangling Kroma theme references in app configs for community templates that ship without
+/// an `undo_hook`, so removing the theme file never leaves apps pointing to a missing theme.
+fn cleanup_community_config_refs(tpl_id: &str) {
+    let cfg = dirs::config_dir().unwrap_or_else(|| PathBuf::from("/tmp"));
+    let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/tmp"));
+
+    match tpl_id {
+        "bat" => {
+            let bat_cfg = cfg.join("bat/config");
+            let changed = remove_lines_from_file(&bat_cfg, |l| l.trim() == "--theme=kroma");
+            if changed {
+                for bin in ["bat", "batcat"] {
+                    if crate::desktop::has_bin(bin) {
+                        let _ = Command::new(bin)
+                            .args(["cache", "--build"])
+                            .stdout(std::process::Stdio::null())
+                            .stderr(std::process::Stdio::null())
+                            .status();
+                        break;
+                    }
+                }
+            }
+        }
+        "fuzzel" => {
+            remove_lines_from_file(&cfg.join("fuzzel/fuzzel.ini"), |l| {
+                let t = l.trim();
+                t.starts_with("include=") && t.contains("kroma")
+            });
+        }
+        "tmux" => {
+            for p in [
+                home.join(".tmux.conf"),
+                cfg.join("tmux/tmux.conf"),
+                home.join(".config/tmux/tmux.conf"),
+            ] {
+                remove_lines_from_file(&p, |l| {
+                    let t = l.trim();
+                    (t.starts_with("source ") || t.starts_with("source-file "))
+                        && t.contains("tmux/themes/kroma.conf")
+                });
+            }
+        }
+        "sioyek" => {
+            remove_lines_from_file(&cfg.join("sioyek/prefs_user.config"), |l| {
+                let t = l.trim();
+                t.starts_with("source ") && t.contains("sioyek/themes/kroma.config")
+            });
+        }
+        "yazi" => {
+            remove_lines_from_file(&cfg.join("yazi/theme.toml"), |l| {
+                let t = l.trim();
+                t == r#"dark = "kroma""# || t == r#"light = "kroma""#
+            });
+        }
+        "walker" => {
+            remove_lines_from_file(&cfg.join("walker/config.toml"), |l| {
+                let t = l.trim();
+                t == r#"theme = "kroma""# || t == r#"theme="kroma""#
+            });
+        }
+        "halloy" => {
+            remove_lines_from_file(&cfg.join("halloy/config.toml"), |l| {
+                let t = l.trim();
+                t.starts_with("theme") && t.contains(r#""kroma""#)
+            });
+        }
+        "superfile" => {
+            remove_lines_from_file(&cfg.join("superfile/config.toml"), |l| {
+                let t = l.trim();
+                t == r#"theme = "kroma""# || t == r#"theme="kroma""#
+            });
+        }
+        "fcitx5" => {
+            remove_lines_from_file(&cfg.join("fcitx5/conf/classicui.conf"), |l| {
+                let t = l.trim();
+                t == "Theme=kroma" || t == "DarkTheme=kroma"
+            });
+        }
+        "thunderbird" => {
+            for root in [
+                cfg.join("thunderbird"),
+                home.join(".thunderbird"),
+                home.join(".var/app/org.mozilla.Thunderbird/.thunderbird"),
+            ] {
+                if let Ok(entries) = fs::read_dir(&root) {
+                    for entry in entries.flatten() {
+                        let chrome = entry.path().join("chrome/userChrome.css");
+                        remove_lines_from_file(&chrome, |l| {
+                            l.contains("kroma/thunderbird/kroma.css")
+                        });
+                    }
+                }
+            }
+        }
+        "zen-browser" => {
+            for root in [cfg.join("zen"), home.join(".zen")] {
+                if let Ok(entries) = fs::read_dir(&root) {
+                    for entry in entries.flatten() {
+                        let chrome_dir = entry.path().join("chrome");
+                        remove_lines_from_file(&chrome_dir.join("userChrome.css"), |l| {
+                            l.contains("kroma/zen-browser/zen-userChrome.css")
+                        });
+                        remove_lines_from_file(&chrome_dir.join("userContent.css"), |l| {
+                            l.contains("kroma/zen-browser/zen-userContent.css")
+                        });
+                    }
+                }
+            }
+        }
+        "obsidian" => {
+            let obs_json = cfg.join("obsidian/obsidian.json");
+            if let Ok(raw) = fs::read_to_string(&obs_json) {
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                    if let Some(vaults) = val.get("vaults").and_then(|v| v.as_object()) {
+                        for vault in vaults.values() {
+                            if let Some(vpath) = vault.get("path").and_then(|p| p.as_str()) {
+                                let app_json = PathBuf::from(vpath).join(".obsidian/appearance.json");
+                                if let Ok(araw) = fs::read_to_string(&app_json) {
+                                    if let Ok(mut aval) =
+                                        serde_json::from_str::<serde_json::Value>(&araw)
+                                    {
+                                        if let Some(arr) = aval
+                                            .get_mut("enabledCssSnippets")
+                                            .and_then(|s| s.as_array_mut())
+                                        {
+                                            let before = arr.len();
+                                            arr.retain(|v| v.as_str() != Some("kroma"));
+                                            if arr.len() != before {
+                                                if let Ok(out) = serde_json::to_string_pretty(&aval)
+                                                {
+                                                    let _ = fs::write(&app_json, format!("{out}\n"));
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn ensure_template_scripts_in(tpl: &AppTemplate, data_dir: &Path) -> Result<PathBuf> {
+    let base = data_dir
         .join("templates")
         .join(match tpl.source {
             TemplateSource::Official => "official",
@@ -624,6 +998,9 @@ pub fn expand_env_path(raw: &str) -> PathBuf {
     let xdg_cache = dirs::cache_dir()
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_else(|| format!("{home}/.cache"));
+    let xdg_state = dirs::state_dir()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| format!("{home}/.local/state"));
 
     let mut s = raw.trim().to_string();
     if s.starts_with("~/") {
@@ -636,6 +1013,8 @@ pub fn expand_env_path(raw: &str) -> PathBuf {
         .replace("${XDG_DATA_HOME}", &xdg_data)
         .replace("$XDG_CACHE_HOME", &xdg_cache)
         .replace("${XDG_CACHE_HOME}", &xdg_cache)
+        .replace("$XDG_STATE_HOME", &xdg_state)
+        .replace("${XDG_STATE_HOME}", &xdg_state)
         .replace("$HOME", &home)
         .replace("${HOME}", &home);
 
@@ -1515,5 +1894,101 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&tmp_cfg);
+    }
+
+    #[test]
+    fn undo_template_removes_static_and_dynamic_theme_files_and_prunes_kroma_dirs() {
+        let base = std::env::temp_dir().join(format!(
+            "kroma-test-undo-files-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let app_themes_dir = base.join("myeditor/themes");
+        let kroma_subdir = base.join("yazi/flavors/kroma.yazi");
+        let dyn_dir = base.join("dynamic-app/snippets");
+
+        let static_file = app_themes_dir.join("kroma.json");
+        let subdir_file = kroma_subdir.join("flavor.toml");
+        let dyn_file = dyn_dir.join("kroma.css");
+
+        let tpl = AppTemplate {
+            id: "test-cleanup-tpl".to_string(),
+            name: "Test Cleanup".to_string(),
+            category: "editor".to_string(),
+            source: TemplateSource::Community,
+            description: "Synthetic template for undo file cleanup test".to_string(),
+            documentation_url: None,
+            script_subdir: "test-cleanup-tpl".to_string(),
+            files: vec![
+                TemplateFile {
+                    key: "static".to_string(),
+                    filename: "kroma.json".to_string(),
+                    content: "theme = {{ colors.primary.default.hex }}".to_string(),
+                    output_paths: vec![
+                        static_file.to_string_lossy().into_owned(),
+                        subdir_file.to_string_lossy().into_owned(),
+                    ],
+                    output_path_dynamic: None,
+                    post_hook: None,
+                    undo_hook: None,
+                },
+                TemplateFile {
+                    key: "dynamic".to_string(),
+                    filename: "kroma.css".to_string(),
+                    content: "/* {{ colors.primary.default.hex }} */".to_string(),
+                    output_paths: vec![],
+                    output_path_dynamic: Some(format!(
+                        "printf '%s\\n' '{}'",
+                        dyn_file.to_string_lossy()
+                    )),
+                    post_hook: None,
+                    undo_hook: None,
+                },
+            ],
+            scripts: BTreeMap::new(),
+        };
+
+        let pal_reg = PaletteRegistry::load_all();
+        let tokyo = pal_reg.find_by_name("Tokyo-Night").unwrap();
+        let ctx = RenderContext::new(tokyo, ThemeVariant::Dark, None);
+
+        let data_dir = base.join("kroma-data");
+        apply_single_template_with_data_dir(&tpl, &ctx, false, &data_dir).expect("apply failed");
+        assert!(static_file.exists());
+        assert!(subdir_file.exists());
+        assert!(dyn_file.exists());
+
+        let removed = undo_template_with_data_dir(&tpl, &data_dir).expect("undo failed");
+        assert_eq!(removed, 3, "Expected all 3 generated theme files to be removed");
+        assert!(!static_file.exists(), "Static theme file was not removed");
+        assert!(!subdir_file.exists(), "Kroma subdir theme file was not removed");
+        assert!(!dyn_file.exists(), "Dynamic theme file was not removed");
+
+        // Empty Kroma-owned subdirectory should be pruned, while app-owned folders remain
+        assert!(!kroma_subdir.exists(), "Empty kroma.yazi dir should be pruned");
+        assert!(app_themes_dir.exists(), "App-owned themes dir must be preserved");
+        assert!(dyn_dir.exists(), "App-owned snippets dir must be preserved");
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn remove_lines_from_file_strips_only_kroma_lines() {
+        let tmp = std::env::temp_dir().join(format!("kroma-test-lines-{}.ini", std::process::id()));
+        fs::write(
+            &tmp,
+            "font=JetBrainsMono\ninclude=~/.config/fuzzel/themes/kroma\nwidth=40\n",
+        )
+        .unwrap();
+
+        let changed = remove_lines_from_file(&tmp, |l| {
+            l.trim().starts_with("include=") && l.contains("kroma")
+        });
+        assert!(changed);
+        assert_eq!(
+            fs::read_to_string(&tmp).unwrap(),
+            "font=JetBrainsMono\nwidth=40\n"
+        );
+        let _ = fs::remove_file(&tmp);
     }
 }

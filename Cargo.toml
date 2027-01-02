@@ -1,6 +1,6 @@
 [package]
 name = "kroma"
-version = "0.4.1"
+version = "0.4.2"
 edition = "2021"
 description = "Universal standalone Linux adaptive theme switcher in Rust for GNOME, KDE Plasma, XFCE, Cinnamon, MATE, COSMIC, Hyprland, Sway, Niri, i3, and more"
 license = "MIT"

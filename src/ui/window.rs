@@ -2230,16 +2230,14 @@ pub fn build_main_window(app: &adw::Application) {
                 .any(|id| matches!(id.as_str(), "gtk4" | "gtk3" | "gnome-shell"));
 
             std::thread::spawn(move || {
-                if had_gtk_or_shell {
-                    let _ = reset_gnome_theme();
-                }
                 let reg = TemplateRegistry::global();
                 for id in &disabled_ids {
-                    if !matches!(id.as_str(), "gtk4" | "gtk3" | "gnome-shell") {
-                        if let Some(tpl) = reg.find(id) {
-                            let _ = undo_template(tpl);
-                        }
+                    if let Some(tpl) = reg.find(id) {
+                        let _ = undo_template(tpl);
                     }
+                }
+                if had_gtk_or_shell {
+                    let _ = reset_gnome_theme();
                 }
             });
 
@@ -2248,7 +2246,9 @@ pub fn build_main_window(app: &adw::Application) {
             rebuild_template_list(&state_c, &ui_c);
             show_toast(
                 &ui_c,
-                &format!("Disabled all {count} templates — click Enable Recently Enabled to restore"),
+                &format!(
+                    "Disabled all {count} templates & removed theme files — click Enable Recently Enabled to restore"
+                ),
             );
         });
     }
@@ -4225,14 +4225,10 @@ fn rebuild_template_list(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>) {
                     show_toast(&ui_sw, &format!("Enabled '{}'", tpl.name));
                 }
             } else {
-                if tpl.id == "gnome-shell" {
-                    disable_gnome_shell_theme();
-                } else {
-                    std::thread::spawn(move || {
-                        let _ = undo_template(tpl);
-                    });
-                }
-                show_toast(&ui_sw, &format!("Disabled '{}'", tpl.name));
+                std::thread::spawn(move || {
+                    let _ = undo_template(tpl);
+                });
+                show_toast(&ui_sw, &format!("Disabled '{}' & removed theme files", tpl.name));
             }
 
             refresh_template_counts(&state_sw, &ui_sw);
