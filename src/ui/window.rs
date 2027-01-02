@@ -12,7 +12,9 @@ use crate::templates::{
     apply_single_template, count_enabled, detect_installed_template_ids, undo_template,
     RenderContext, TemplateRegistry, TemplateSource,
 };
-use crate::ui::styles::{category_icon_name, format_file_size, BASE_APP_CSS};
+use crate::ui::styles::{
+    category_icon_name, clean_markdown_snippet, format_file_size, BASE_APP_CSS,
+};
 use crate::updater::{self, UpdateInfo, UpdateResult, CURRENT_VERSION};
 use crate::wallhaven::{
     self, cached_full_path, cached_thumbnail_path, download_preview, download_thumbnail,
@@ -220,6 +222,8 @@ struct UiRefs {
     tpl_btn_official: gtk::ToggleButton,
     tpl_btn_community: gtk::ToggleButton,
     tpl_btn_enabled: gtk::ToggleButton,
+    disable_all_tpl_btn: gtk::Button,
+    restore_recent_tpl_btn: gtk::Button,
     cat_dropdown: gtk::DropDown,
     cat_keys: Rc<RefCell<Vec<String>>>,
 }
@@ -1256,9 +1260,14 @@ pub fn build_main_window(app: &adw::Application) {
         .build();
 
     let tpl_banner = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(12)
+        .css_classes(["kroma-card-surface"])
+        .build();
+
+    let tpl_banner_top = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
         .spacing(16)
-        .css_classes(["kroma-card-surface"])
         .build();
 
     let tpl_banner_text = gtk::Box::builder()
@@ -1296,15 +1305,38 @@ pub fn build_main_window(app: &adw::Application) {
         .build();
     hooks_box.append(&run_hooks_switch);
 
+    tpl_banner_top.append(&tpl_banner_text);
+    tpl_banner_top.append(&hooks_box);
+
+    let tpl_banner_actions = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(10)
+        .build();
+
     let apply_templates_now_btn = gtk::Button::builder()
         .label("Apply Enabled Now")
         .valign(gtk::Align::Center)
         .css_classes(["suggested-action", "pill"])
         .build();
+    let disable_all_tpl_btn = gtk::Button::builder()
+        .label("Disable All")
+        .valign(gtk::Align::Center)
+        .tooltip_text("Disable all enabled app templates and remember them for quick restore")
+        .css_classes(["destructive-action", "pill"])
+        .build();
+    let restore_recent_tpl_btn = gtk::Button::builder()
+        .label("Enable Recently Enabled")
+        .valign(gtk::Align::Center)
+        .tooltip_text("Re-enable and apply the templates that were active before Disable All")
+        .css_classes(["pill"])
+        .build();
 
-    tpl_banner.append(&tpl_banner_text);
-    tpl_banner.append(&hooks_box);
-    tpl_banner.append(&apply_templates_now_btn);
+    tpl_banner_actions.append(&apply_templates_now_btn);
+    tpl_banner_actions.append(&disable_all_tpl_btn);
+    tpl_banner_actions.append(&restore_recent_tpl_btn);
+
+    tpl_banner.append(&tpl_banner_top);
+    tpl_banner.append(&tpl_banner_actions);
     apps_box.append(&tpl_banner);
 
     let tpl_toolbar = gtk::Box::builder()
@@ -1591,6 +1623,8 @@ pub fn build_main_window(app: &adw::Application) {
         tpl_btn_official,
         tpl_btn_community,
         tpl_btn_enabled,
+        disable_all_tpl_btn,
+        restore_recent_tpl_btn,
         cat_dropdown,
         cat_keys: Rc::new(RefCell::new(vec!["all".to_string()])),
     });
@@ -2173,6 +2207,81 @@ pub fn build_main_window(app: &adw::Application) {
                 apply_async(&state_c, &ui_c, &p, None);
             } else {
                 show_toast(&ui_c, "Select or match a theme first");
+            }
+        });
+    }
+    {
+        let state_c = Rc::clone(&state);
+        let ui_c = Rc::clone(&ui);
+        ui.disable_all_tpl_btn.connect_clicked(move |_| {
+            let disabled_ids = {
+                let mut st = state_c.borrow_mut();
+                let ids = st.config.disable_all_templates();
+                let _ = st.config.save();
+                ids
+            };
+            if disabled_ids.is_empty() {
+                show_toast(&ui_c, "No application templates are currently enabled");
+                return;
+            }
+            let count = disabled_ids.len();
+            let had_gtk_or_shell = disabled_ids
+                .iter()
+                .any(|id| matches!(id.as_str(), "gtk4" | "gtk3" | "gnome-shell"));
+
+            std::thread::spawn(move || {
+                if had_gtk_or_shell {
+                    let _ = reset_gnome_theme();
+                }
+                let reg = TemplateRegistry::global();
+                for id in &disabled_ids {
+                    if !matches!(id.as_str(), "gtk4" | "gtk3" | "gnome-shell") {
+                        if let Some(tpl) = reg.find(id) {
+                            let _ = undo_template(tpl);
+                        }
+                    }
+                }
+            });
+
+            refresh_template_counts(&state_c, &ui_c);
+            refresh_active_summary(&state_c, &ui_c);
+            rebuild_template_list(&state_c, &ui_c);
+            show_toast(
+                &ui_c,
+                &format!("Disabled all {count} templates — click Enable Recently Enabled to restore"),
+            );
+        });
+    }
+    {
+        let state_c = Rc::clone(&state);
+        let ui_c = Rc::clone(&ui);
+        ui.restore_recent_tpl_btn.connect_clicked(move |_| {
+            let (restored_count, active_pal) = {
+                let mut st = state_c.borrow_mut();
+                let n = st.config.restore_recently_enabled_templates();
+                let _ = st.config.save();
+                let name = st.config.active_theme.as_deref().unwrap_or("Noctalia");
+                let pal = resolve_active_palette(&st, name);
+                (n, pal)
+            };
+            if restored_count == 0 {
+                show_toast(&ui_c, "No recently enabled templates to restore");
+                return;
+            }
+            refresh_template_counts(&state_c, &ui_c);
+            refresh_active_summary(&state_c, &ui_c);
+            rebuild_template_list(&state_c, &ui_c);
+            if let Some(pal) = active_pal {
+                apply_async(&state_c, &ui_c, &pal, None);
+                show_toast(
+                    &ui_c,
+                    &format!("Restored & applying {restored_count} recently enabled templates…"),
+                );
+            } else {
+                show_toast(
+                    &ui_c,
+                    &format!("Restored {restored_count} recently enabled templates"),
+                );
             }
         });
     }
@@ -3883,6 +3992,16 @@ fn refresh_template_counts(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>) {
         "{tpl_enabled} of {tpl_total} active ({tpl_off} official · {tpl_comm} community)"
     ));
     ui.nav_apps_badge.set_label(&tpl_enabled.to_string());
+    ui.disable_all_tpl_btn.set_sensitive(tpl_enabled > 0);
+    let recent_count = st.config.recently_enabled_templates.len();
+    ui.restore_recent_tpl_btn.set_sensitive(recent_count > 0);
+    if recent_count > 0 {
+        ui.restore_recent_tpl_btn
+            .set_label(&format!("Enable Recently Enabled ({recent_count})"));
+    } else {
+        ui.restore_recent_tpl_btn
+            .set_label("Enable Recently Enabled");
+    }
 }
 
 fn rebuild_template_list(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>) {
@@ -3971,37 +4090,47 @@ fn rebuild_template_list(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>) {
         let row_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
             .spacing(14)
+            .hexpand(true)
             .css_classes(["kroma-tpl-row"])
             .build();
 
-        let icon_badge = gtk::Box::builder()
+        // Fixed 38x38 Bin badge (never propagates hexpand to parent row!)
+        let icon_img = gtk::Image::builder()
+            .icon_name(category_icon_name(&tpl.category))
+            .pixel_size(18)
             .halign(gtk::Align::Center)
             .valign(gtk::Align::Center)
-            .css_classes(["kroma-tpl-icon-badge"])
             .build();
-        icon_badge.append(
-            &gtk::Image::builder()
-                .icon_name(category_icon_name(&tpl.category))
-                .hexpand(true)
-                .vexpand(true)
-                .build(),
-        );
+        let icon_badge = adw::Bin::builder()
+            .width_request(38)
+            .height_request(38)
+            .halign(gtk::Align::Start)
+            .valign(gtk::Align::Center)
+            .hexpand(false)
+            .vexpand(false)
+            .css_classes(["kroma-tpl-icon-badge"])
+            .child(&icon_img)
+            .build();
         row_box.append(&icon_badge);
 
         let left = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(3)
             .hexpand(true)
+            .halign(gtk::Align::Fill)
+            .valign(gtk::Align::Center)
             .build();
 
         let title_line = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
             .spacing(7)
+            .halign(gtk::Align::Start)
             .build();
         title_line.append(
             &gtk::Label::builder()
                 .label(&tpl.name)
                 .xalign(0.0)
+                .ellipsize(gtk::pango::EllipsizeMode::End)
                 .css_classes(["heading"])
                 .build(),
         );
@@ -4032,10 +4161,13 @@ fn rebuild_template_list(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>) {
         }
         left.append(&title_line);
 
+        let clean_desc = clean_markdown_snippet(&tpl.description);
         left.append(
             &gtk::Label::builder()
-                .label(&tpl.description)
+                .label(&clean_desc)
                 .xalign(0.0)
+                .hexpand(true)
+                .width_chars(1)
                 .ellipsize(gtk::pango::EllipsizeMode::End)
                 .css_classes(["caption"])
                 .build(),
@@ -4044,6 +4176,8 @@ fn rebuild_template_list(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>) {
             &gtk::Label::builder()
                 .label(tpl.primary_output_preview())
                 .xalign(0.0)
+                .hexpand(true)
+                .width_chars(1)
                 .ellipsize(gtk::pango::EllipsizeMode::Middle)
                 .css_classes(["caption", "dim-label", "kroma-mono"])
                 .build(),
@@ -4051,7 +4185,9 @@ fn rebuild_template_list(state: &Rc<RefCell<AppState>>, ui: &Rc<UiRefs>) {
 
         let switch = gtk::Switch::builder()
             .active(enabled)
+            .halign(gtk::Align::End)
             .valign(gtk::Align::Center)
+            .hexpand(false)
             .build();
 
         let state_sw = Rc::clone(state);

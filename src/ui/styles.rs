@@ -352,3 +352,48 @@ pub fn category_icon_name(category: &str) -> &'static str {
         _ => "application-x-executable-symbolic",
     }
 }
+
+/// Strips inline Markdown links (`[label](url)` -> `label`), bold (`**`), and backticks from
+/// community template descriptions so they render cleanly in GTK labels.
+pub fn clean_markdown_snippet(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let bytes = raw.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'[' {
+            if let Some(close_br) = raw[i + 1..].find(']') {
+                let after_br = i + 1 + close_br + 1;
+                if raw[after_br..].starts_with('(') {
+                    if let Some(close_par) = raw[after_br + 1..].find(')') {
+                        out.push_str(&raw[i + 1..i + 1 + close_br]);
+                        i = after_br + 1 + close_par + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        let ch = raw[i..].chars().next().unwrap();
+        if ch != '`' && ch != '*' {
+            out.push(ch);
+        }
+        i += ch.len_utf8();
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cleans_inline_markdown_from_descriptions() {
+        assert_eq!(
+            clean_markdown_snippet("Applies to [eza](https://github.com/eza-community/eza), via `theme.yml`."),
+            "Applies to eza, via theme.yml."
+        );
+        assert_eq!(
+            clean_markdown_snippet("Generates the **Matugen** OBS Studio theme."),
+            "Generates the Matugen OBS Studio theme."
+        );
+    }
+}

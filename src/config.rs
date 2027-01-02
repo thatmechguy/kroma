@@ -117,6 +117,8 @@ pub struct AppConfig {
     pub apply_gnome_shell: bool,
     /// Enabled official & community application template IDs.
     pub enabled_templates: BTreeSet<String>,
+    /// Snapshot of templates enabled immediately before clicking "Disable All".
+    pub recently_enabled_templates: BTreeSet<String>,
     /// Whether to run template `post_hook` scripts after writing files.
     pub run_template_hooks: bool,
     /// Optional Wallhaven API key.
@@ -165,6 +167,7 @@ impl Default for AppConfig {
             apply_gnome_accent: true,
             apply_gnome_shell: true,
             enabled_templates,
+            recently_enabled_templates: BTreeSet::new(),
             run_template_hooks: true,
             wallhaven_api_key: None,
             last_wallpaper: None,
@@ -242,6 +245,53 @@ impl AppConfig {
         }
     }
 
+    /// Returns the full set of currently enabled template IDs (including gtk4, gtk3, gnome-shell).
+    pub fn all_enabled_template_ids(&self) -> BTreeSet<String> {
+        let mut set = self.enabled_templates.clone();
+        if self.apply_gtk4 {
+            set.insert("gtk4".to_string());
+        } else {
+            set.remove("gtk4");
+        }
+        if self.apply_gtk3 {
+            set.insert("gtk3".to_string());
+        } else {
+            set.remove("gtk3");
+        }
+        if self.apply_gnome_shell {
+            set.insert("gnome-shell".to_string());
+        } else {
+            set.remove("gnome-shell");
+        }
+        set
+    }
+
+    /// Saves currently enabled templates into `recently_enabled_templates` and disables all of them.
+    /// Returns the list of template IDs that were disabled.
+    pub fn disable_all_templates(&mut self) -> Vec<String> {
+        let current = self.all_enabled_template_ids();
+        if current.is_empty() {
+            return Vec::new();
+        }
+        self.recently_enabled_templates = current.clone();
+        self.apply_gtk4 = false;
+        self.apply_gtk3 = false;
+        self.apply_gnome_shell = false;
+        self.enabled_templates.clear();
+        current.into_iter().collect()
+    }
+
+    /// Re-enables all templates saved in `recently_enabled_templates`.
+    /// Returns the number of restored templates.
+    pub fn restore_recently_enabled_templates(&mut self) -> usize {
+        let to_restore: Vec<String> = self.recently_enabled_templates.iter().cloned().collect();
+        let count = to_restore.len();
+        for id in to_restore {
+            self.set_template_enabled(&id, true);
+        }
+        count
+    }
+
     pub fn load() -> Self {
         let path = Self::config_path();
         if let Ok(content) = fs::read_to_string(&path) {
@@ -267,5 +317,33 @@ impl AppConfig {
         let content = serde_json::to_string_pretty(self)?;
         fs::write(Self::config_path(), content)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disable_all_and_restore_recently_enabled_templates() {
+        let mut cfg = AppConfig::default();
+        cfg.set_template_enabled("gtk4", true);
+        cfg.set_template_enabled("gtk3", true);
+        cfg.set_template_enabled("gnome-shell", true);
+        cfg.set_template_enabled("fastfetch", true);
+
+        let disabled = cfg.disable_all_templates();
+        assert!(disabled.contains(&"gtk4".to_string()));
+        assert!(disabled.contains(&"fastfetch".to_string()));
+        assert!(!cfg.is_template_enabled("gtk4"));
+        assert!(!cfg.is_template_enabled("gnome-shell"));
+        assert!(!cfg.is_template_enabled("fastfetch"));
+        assert_eq!(cfg.recently_enabled_templates.len(), disabled.len());
+
+        let restored = cfg.restore_recently_enabled_templates();
+        assert_eq!(restored, disabled.len());
+        assert!(cfg.is_template_enabled("gtk4"));
+        assert!(cfg.is_template_enabled("gnome-shell"));
+        assert!(cfg.is_template_enabled("fastfetch"));
     }
 }
